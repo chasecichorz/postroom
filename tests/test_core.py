@@ -159,6 +159,17 @@ class SendingTests(unittest.TestCase):
         msg = sending.build(acct, d)
         self.assertEqual(msg["In-Reply-To"], "<abc@example.com>")
 
+    def test_mail_link(self):
+        d = sending.from_mailto("mailto:ann@example.com,bo@example.com?cc=cy%40example.com"
+                                "&subject=Hi%20there&body=One+two%0D%0AThree")
+        self.assertEqual(d.to, "ann@example.com,bo@example.com")
+        self.assertEqual(d.cc, "cy@example.com")
+        self.assertEqual(d.subject, "Hi there")
+        self.assertEqual(d.body, "One+two\nThree")
+        self.assertEqual(sending.from_mailto("mailto:?to=ann%40example.com").to, "ann@example.com")
+        self.assertEqual(sending.from_mailto("mailto:///ann@example.com").to, "ann@example.com")
+        self.assertIsNone(sending.from_mailto("https://example.com"))
+
     def test_forward_keeps_attachments(self):
         d = sending.forward(mime.parse(RAW))
         self.assertEqual(d.subject, "Fwd: Plans")

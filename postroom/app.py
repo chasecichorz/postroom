@@ -62,7 +62,7 @@ MESSAGE_SECTIONS = [
 
 class PostroomApp(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
         self.window = None
         self.cfg = Config.load()
         self.store = Store(cache_dir() / "cache.db")
@@ -112,6 +112,19 @@ class PostroomApp(Gtk.Application):
         self.window.present()
         if not self.cfg.accounts:
             self.window.add_account()
+
+    def do_open(self, files, n_files, hint):
+        # Started with a mail link (postroom mailto:someone@example.com), as
+        # the default email program is when a mail link is clicked: open the
+        # main window, then a new message already filled in.
+        from .sending import from_mailto
+        self.do_activate()
+        if not self.cfg.accounts:
+            return
+        for f in files:
+            draft = from_mailto(f.get_uri())
+            if draft is not None:
+                self.window._open_compose(draft)
 
     def _quit(self):
         if self.window is not None and not self.window.prepare_close():

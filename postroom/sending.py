@@ -45,6 +45,27 @@ class Draft:
     pending_recipients: list[str] | None = None
 
 
+def from_mailto(link: str) -> Draft | None:
+    """A new message from a mailto: link (a mail link clicked in a web
+    browser or another program), or None if it isn't one."""
+    from urllib.parse import unquote, urlsplit
+    if not link.lower().startswith("mailto:"):
+        return None
+    parts = urlsplit(link)
+    # GTK hands the link over as mailto:///someone@example.com.
+    to = unquote(parts.path).lstrip("/")
+    fields = {"to": [to] if to else [], "cc": [],
+              "subject": [], "body": []}
+    # Not parse_qs: a "+" in a mail link is a plus sign, not a space.
+    for pair in parts.query.split("&"):
+        key, _, value = pair.partition("=")
+        if key.lower() in fields and value:
+            fields[key.lower()].append(unquote(value))
+    return Draft(to=", ".join(fields["to"]), cc=", ".join(fields["cc"]),
+                 subject=" ".join(fields["subject"]).replace("\r", " ").replace("\n", " "),
+                 body="\n".join(fields["body"]).replace("\r\n", "\n"))
+
+
 def _addresses(value: str) -> list[tuple[str, str]]:
     return [(n, a) for n, a in getaddresses([value]) if a]
 

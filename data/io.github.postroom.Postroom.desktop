@@ -2,7 +2,8 @@
 Type=Application
 Name=Postroom
 Comment=Keyboard-first email, laid out like QuickMail
-Exec=postroom
+Exec=postroom %u
 Icon=mail-unread
 Terminal=false
 Categories=Network;Email;
+MimeType=x-scheme-handler/mailto;
