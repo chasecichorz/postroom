@@ -233,6 +233,36 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(self.store.uids(self.account.id, 'INBOX')), 1015)
 
 
+class SentCopyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = DraftStore(Path(self.temp.name) / 'drafts.db')
+        self.addCleanup(self.repo.close)
+
+    def _sent(self, account):
+        draft = sending.Draft(to='ann@example.com')
+        draft.delivery_state = 'sent'
+        self.repo.accepted(account, draft, b'raw', ['ann@example.com'])
+
+    def test_old_and_surplus_copies_are_cleared_out(self):
+        self.repo.SENT_COPIES_KEPT = 3
+        for _ in range(5):
+            self._sent('a')
+        self.assertEqual(len(self.repo.list_sent()), 3)
+        with self.repo.lock, self.repo.db:
+            self.repo.db.execute('UPDATE sent_copies SET created = created - 91 * 86400 '
+                                 'WHERE id = (SELECT min(id) FROM sent_copies)')
+        self._sent('a')
+        self.assertEqual(len(self.repo.list_sent()), 3)   # the newest three, none too old
+
+    def test_removing_an_account_removes_its_copies_only(self):
+        self._sent('a')
+        self._sent('b')
+        self.repo.forget_account('a')
+        self.assertEqual([row[1] for row in self.repo.list_sent()], ['b'])
+
+
 class SearchTests(unittest.TestCase):
     def test_unicode_quotes_and_control_character_rejection(self):
         self.assertEqual(Query('Jörg "plan"', 'subject').criteria(), b'SUBJECT "J\xc3\xb6rg \\"plan\\""')

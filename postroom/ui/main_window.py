@@ -1454,6 +1454,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.cfg.save()
             credentials.forget(acct)
             self.store.forget_account(acct.id)
+            self.app.drafts.forget_account(acct.id)
             self.account = None
             self.folder = None
             self.folder_root.remove_all()
