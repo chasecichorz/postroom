@@ -314,6 +314,44 @@ class ProviderTests(unittest.TestCase):
             self.assertIsNone(AccountDialog._find_servers(dialog, 'me@example.com'))
         lookup.assert_not_called()
 
+    def test_icloud_servers_are_built_in(self):
+        from types import SimpleNamespace
+        from postroom.ui.account_dialog import AccountDialog, ICLOUD
+        with patch('postroom.ui.account_dialog.autoconfig.find_config') as lookup:
+            # Chosen as the type, with a custom domain's address, and found from the address.
+            for kind, email in (('icloud', 'me@custom.example'), ('auto', 'me@icloud.com'),
+                                ('auto', 'Me@ME.com'), ('auto', 'me@mac.com')):
+                dialog = SimpleNamespace(_servers_edited=False, _selected_type=kind)
+                self.assertIs(AccountDialog._find_servers(dialog, email), ICLOUD)
+        lookup.assert_not_called()
+        self.assertEqual((ICLOUD.incoming.hostname, ICLOUD.incoming.port, ICLOUD.incoming.security),
+                         ('imap.mail.me.com', 993, 'ssl'))
+        self.assertEqual((ICLOUD.outgoing.hostname, ICLOUD.outgoing.port, ICLOUD.outgoing.security),
+                         ('smtp.mail.me.com', 587, 'starttls'))
+
+    def test_icloud_account_sends_with_starttls(self):
+        account = Account(name='i', email='me@icloud.com', imap_host='imap.mail.me.com',
+                          smtp_host='smtp.mail.me.com', smtp_port=587)
+        self.assertTrue(account.is_icloud)
+        self.assertFalse(account.is_gmail)
+        self.assertFalse(account.smtp_uses_ssl)
+        self.assertFalse(Account(name='g', email='g@gmail.com').is_icloud)
+
+    def test_icloud_password_keeps_its_dashes_and_help_names_apple(self):
+        from types import SimpleNamespace
+        from postroom.ui.account_dialog import AccountDialog, ICLOUD_HELP, GMAIL_HELP
+        def dialog(kind, email):
+            d = SimpleNamespace(_selected_type=kind, account=None,
+                                email=SimpleNamespace(get_text=lambda: email),
+                                _password_text=lambda: ' abcd-efgh-ijkl-mnop\n')
+            d._is_icloud = lambda: AccountDialog._is_icloud(d)
+            return d
+        d = dialog('auto', 'me@icloud.com')
+        self.assertEqual(AccountDialog._password_for_save(d), 'abcd-efgh-ijkl-mnop')
+        self.assertEqual(AccountDialog._help_text(d), ICLOUD_HELP)
+        self.assertEqual(AccountDialog._help_text(dialog('icloud', '')), ICLOUD_HELP)
+        self.assertEqual(AccountDialog._help_text(dialog('auto', 'me@gmail.com')), GMAIL_HELP)
+
     def test_editing_type_does_not_change_existing_oauth_registration_or_identity(self):
         from types import SimpleNamespace
         from postroom.ui.account_dialog import AccountDialog

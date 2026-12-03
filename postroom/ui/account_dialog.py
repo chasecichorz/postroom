@@ -1,4 +1,4 @@
-"""Add or edit an account. For Gmail you only need your address and an app password."""
+"""Add or edit an account. For Gmail and iCloud you only need your address and an app password."""
 from __future__ import annotations
 
 import threading
@@ -18,6 +18,17 @@ GMAIL_HELP = ("For Gmail, use an app password, not your normal password. Create 
 GMAIL = autoconfig.ServerConfig(
     autoconfig.Server("imap.gmail.com", 993, autoconfig.SSL, auth=["oauth2", "password"]),
     autoconfig.Server("smtp.gmail.com", 465, autoconfig.SSL), "Gmail", "built-in")
+
+
+ICLOUD_HELP = ("For iCloud, use an app-specific password, not your Apple Account password. Create one "
+               "at account.apple.com, under Sign-In and Security, App-Specific Passwords. Two-factor "
+               "authentication has to be turned on. Paste it as Apple shows it, dashes included.")
+ICLOUD = autoconfig.ServerConfig(
+    autoconfig.Server("imap.mail.me.com", 993, autoconfig.SSL),
+    autoconfig.Server("smtp.mail.me.com", 587, autoconfig.STARTTLS), "iCloud", "built-in")
+ICLOUD_DOMAINS = ("@icloud.com", "@me.com", "@mac.com")
+OTHER_HELP = ("Use an app password if your provider requires one. For Other, enter your "
+              "server settings and login password. Browser sign-in needs a Postroom registration.")
 
 
 ACCOUNT_TYPES = [
@@ -132,6 +143,9 @@ class AccountDialog(Gtk.Window):
             e.connect("changed", self._server_changed)
         self.account_type.connect("notify::selected", self._type_changed)
         self.connect("close-request", self._on_close)
+        # The help names the provider's own kind of password as soon as the address tells which.
+        self.email.connect("changed", self._update_help)
+        self._update_help()
 
         kc = Gtk.EventControllerKey()
         kc.connect("key-pressed", lambda _c, kv, _k, _s: (self.close(), True)[1]
@@ -153,11 +167,36 @@ class AccountDialog(Gtk.Window):
         elif self._selected_type == "other" and self.account is None:
             self.imap_host.set_text("")
             self.smtp_host.set_text("")
-        self.help_label.set_text(GMAIL_HELP if self._selected_type == "gmail" else
-                                 "Use an app password if your provider requires one. For Other, enter your "
-                                 "server settings and login password. Browser sign-in needs a Postroom registration.")
+        elif self._selected_type == "icloud":
+            self._fill_servers(ICLOUD)
+        self._update_help()
         announce(self, "Enter server settings manually" if self._servers_edited else
                  "Server settings will be found for this account type when you save")
+
+    def _is_icloud(self) -> bool:
+        """An iCloud account: chosen as the type, or told from the address or the servers."""
+        if self._selected_type == "icloud":
+            return True
+        return self._selected_type == "auto" and (
+            self.email.get_text().strip().lower().endswith(ICLOUD_DOMAINS) or
+            self.account is not None and self.account.is_icloud)
+
+    def _help_text(self) -> str:
+        if self._is_icloud():
+            return ICLOUD_HELP
+        if self._selected_type in ("gmail", "auto"):
+            return GMAIL_HELP
+        return OTHER_HELP
+
+    def _update_help(self, *_):
+        """The help under the password, which a screen reader also reads on the password field."""
+        text = self._help_text()
+        if self.help_label.get_text() == text:
+            return
+        self.help_label.set_text(text)
+        if self.account is None:
+            set_description(self.password, text)
+            set_description(self.password_plain, text)
 
     def _field(self, grid, row, label) -> Gtk.Entry:
         entry = Gtk.Entry(hexpand=True)
@@ -184,7 +223,14 @@ class AccountDialog(Gtk.Window):
                  self._selected_type == "auto" and
                  (self.email.get_text().lower().endswith(("@gmail.com", "@googlemail.com")) or
                   self.account is not None and self.account.is_gmail))
-        return text.replace(" ", "").strip() if gmail else text
+        if gmail:
+            return text.replace(" ", "").strip()
+        # Apple shows its app-specific passwords with dashes, which are part of them.
+        icloud = (self._selected_type == "icloud" or
+                  self._selected_type == "auto" and
+                  (self.email.get_text().strip().lower().endswith(ICLOUD_DOMAINS) or
+                   self.account is not None and self.account.is_icloud))
+        return text.strip() if icloud else text
 
     def _toggle_password(self, button):
         shown = button.get_active()
@@ -255,6 +301,8 @@ class AccountDialog(Gtk.Window):
         lookup_email = f"setup@{domain}" if domain else email
         if lookup_email.lower().endswith(("@gmail.com", "@googlemail.com")):
             return GMAIL
+        if lookup_email.lower().endswith(ICLOUD_DOMAINS):
+            return ICLOUD
         return autoconfig.find_config(lookup_email)
 
     def _busy(self, busy: bool):
@@ -367,8 +415,13 @@ class AccountDialog(Gtk.Window):
             try:
                 check_login(acct, secret)
             except ImapError as e:
-                hint = (" Make sure you used an app password." if acct.is_gmail and not keep_oauth
-                        and "fail" in str(e).lower() else "")
+                hint = ""
+                if not keep_oauth and "fail" in str(e).lower():
+                    if acct.is_gmail:
+                        hint = " Make sure you used an app password."
+                    elif acct.is_icloud:
+                        hint = (" Make sure you used an app-specific password from account.apple.com, "
+                                "not your Apple Account password.")
                 raise ImapError(str(e) + hint) from e
             if self._closed:   # cancelled while it was checking: save nothing
                 return
