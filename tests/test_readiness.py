@@ -146,6 +146,54 @@ class SessionTests(unittest.TestCase):
         self.assertIn('no Sent folder', result.warning)
         self.assertEqual(self.repo.list(), [])
 
+    def test_send_from_an_unopened_account_still_finds_sent(self):
+        from postroom.models import Folder
+        self.account.imap_host = 'mail.example.com'
+        self.session.folders = []   # this account was never selected in the window
+        self.store.save_folders(self.account.id, [Folder(path='Sent', name='Sent', delimiter='/', special='sent')])
+        with patch('postroom.session.credentials.secret', return_value='fake'), \
+             patch('postroom.sending.send', return_value=sending.SendResult(['ann@example.com'])):
+            result = self.session.send(sending.Draft(to='ann@example.com'))
+        self.assertEqual(self.session.client.append.call_args[0][0], 'Sent')
+        self.assertNotIn('no Sent folder', result.warning)
+
+    def test_closing_keeps_queued_changes_and_drops_queued_reads(self):
+        import threading
+        gate, order = threading.Event(), []
+        self.session.client.close = lambda: order.append('bye')
+
+        def sync_folder(path):          # a read that is running when the window closes
+            gate.wait(5)
+            order.append('sync')
+
+        def fetch_body(path, uid):      # a read still waiting its turn
+            order.append('fetch')
+
+        def move(path, uids, dest):     # a change you were already told had happened
+            order.append('move')
+
+        def set_flag(path, uids, flag, on):
+            order.append('flag')
+        self.session.submit(sync_folder, 'INBOX')
+        self.session.submit(fetch_body, 'INBOX', 1)
+        self.session.submit(move, 'INBOX', [1], 'Trash')
+        self.session.submit(set_flag, 'INBOX', [2], '\\Seen', True)
+        self.session.shutdown()
+        gate.set()
+        self.session.pool.shutdown(wait=True)
+        self.assertEqual(order, ['sync', 'move', 'flag', 'bye'])
+
+    def test_changes_are_dropped_once_closing_has_taken_too_long(self):
+        done = []
+
+        def move(path, uids, dest):
+            done.append(uids)
+        self.session.CLOSING_TIME = -1
+        self.session.shutdown()
+        with self.assertRaises(RuntimeError):   # the queue is closed to new work
+            self.session.submit(move, 'INBOX', [1], 'Trash')
+        self.assertEqual(done, [])
+
     def test_search_does_not_pollute_history_cache(self):
         recent = Message(self.account.id, 'INBOX', 100, subject='Recent')
         older = Message(self.account.id, 'INBOX', 2, subject='Found in search')

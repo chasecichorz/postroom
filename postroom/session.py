@@ -40,6 +40,12 @@ def _on_main(fn, *args):
 
 
 class AccountSession:
+    #: Jobs that change something on the server. Once you have been told "Deleted", these
+    #: are carried out even if you quit straight away; only jobs that merely read are dropped.
+    WRITES = {"set_flag", "move", "delete_forever", "send"}
+    #: How long queued changes may still start after closing, in seconds.
+    CLOSING_TIME = 60
+
     def __init__(self, account: Account, store: Store, draft_store=None):
         self.account = account
         self.store = store
@@ -49,9 +55,14 @@ class AccountSession:
                                                           thread_name_prefix=f"imap-{account.name}")
         self.folders: list[Folder] = []
         self._jobs = []
+        self._closing: float | None = None   # when shutdown() was called
 
     def submit(self, fn, *args, on_done=None, on_error=None):
+        write = getattr(fn, "__name__", "") in self.WRITES
+
         def job():
+            if self._closing is not None and time.monotonic() - self._closing > self.CLOSING_TIME:
+                return
             try:
                 result = fn(*args)
             except Exception as e:  # noqa: BLE001 - reported to the UI
@@ -61,15 +72,17 @@ class AccountSession:
             else:
                 if on_done:
                     _on_main(on_done, result)
-        self._jobs = [future for future in self._jobs if not future.done()]
-        self._jobs.append(self.pool.submit(job))
+        self._jobs = [(future, w) for future, w in self._jobs if not future.done()]
+        self._jobs.append((self.pool.submit(job), write))
 
     def shutdown(self):
         def bye():
             if self.client:
                 self.client.close()
-        for future in self._jobs:
-            future.cancel()
+        self._closing = time.monotonic()
+        for future, write in self._jobs:
+            if not write:
+                future.cancel()
         self.pool.submit(bye)
         self.pool.shutdown(wait=False, cancel_futures=False)
 
@@ -287,6 +300,15 @@ class AccountSession:
                 log.exception("saving local sent copy failed")
                 result.warning = "Mail was accepted, but saving its local delivery record failed. Check Sent before retrying."
         if not self.account.is_gmail:
+            if not self.folders:
+                # This account hasn't been opened in the window yet, so its folders aren't
+                # known here: take the saved list, or ask the server.
+                self.folders = self.store.load_folders(self.account.id) or []
+            if not self.folders:
+                try:
+                    self.list_folders()
+                except Exception:
+                    log.exception("listing folders to find Sent failed")
             sent = next((f for f in self.folders if f.special == "sent"), None)
             if sent:
                 try:
