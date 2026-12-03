@@ -134,6 +134,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._clear_browser_pages()  # any left by a crash
         self._reload_accounts()
         GLib.timeout_add(1500, self._announce_drafts)
+        if self.cfg.problem:
+            GLib.timeout_add(2500, lambda: self.say(self.cfg.problem, important=True) or False)
         GLib.timeout_add_seconds(max(1, self.cfg.settings.check_minutes) * 60, self._periodic_check)
 
     # ===== construction =====================================================================

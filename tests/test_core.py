@@ -286,6 +286,34 @@ class ConfigTests(unittest.TestCase):
         passwords.delete(again.accounts[0].id)
         self.assertIsNone(passwords.lookup(again.accounts[0].id))
 
+    def test_damaged_settings_are_kept_not_overwritten(self):
+        path = Config().path
+        kept = path.with_name("config.damaged.json")
+        self.addCleanup(lambda: [p.unlink(missing_ok=True) for p in (path, kept)])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"accounts": [{"name": "Personal", "email": "me@gm')   # cut off
+        cfg = Config.load()
+        self.assertEqual(cfg.accounts, [])
+        self.assertIn("damaged", cfg.problem)
+        cfg.save()   # as closing the window does
+        self.assertIn("me@gm", kept.read_text())   # the old file is still there to mend
+        self.assertEqual(Config.load().problem, "")
+
+    def test_account_missing_its_address_does_not_stop_startup(self):
+        import json
+        path = Config().path
+        kept = path.with_name("config.damaged.json")
+        self.addCleanup(lambda: [p.unlink(missing_ok=True) for p in (path, kept)])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"accounts": [{"name": "Broken"}, "junk",
+                                                 {"name": "Good", "email": "me@gmail.com"}],
+                                    "settings": {"check_minutes": 5}}))
+        cfg = Config.load()
+        self.assertEqual([a.name for a in cfg.accounts], ["Good"])
+        self.assertEqual(cfg.settings.check_minutes, 5)
+        self.assertIn("2 accounts", cfg.problem)
+        self.assertTrue(kept.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
