@@ -131,6 +131,8 @@ These match QuickMail's wherever QuickMail has the same command.
 | Alt+A | Attachments of the open message |
 | Ctrl+Shift+O | Links in the open message |
 | Ctrl+Shift+H | Switch between the plain text and formatted versions |
+| Ctrl+Shift+B | Open the message in your web browser |
+| Enter on an account | Open that account's Inbox |
 | F5 | Check for mail |
 | Shift+F10 or Menu | Message actions |
 

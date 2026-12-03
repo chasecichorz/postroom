@@ -7,7 +7,7 @@ import time
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 from .. import credentials, folder_tree, mime, passwords, sounds, threads
-from ..config import APP_NAME, Account
+from ..config import APP_NAME, Account, cache_dir
 from ..folder_tree import FolderNode
 from ..models import Folder, Message
 from ..session import AccountSession
@@ -124,12 +124,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self._show_timer = 0
         self._sync_timer = 0
         self._first_focus_done = False
+        self._inbox_when_loaded: str | None = None
         self.set_default_size(self.cfg.settings.window_width, self.cfg.settings.window_height)
 
         self._build_actions()
         self._build_ui()
         self._build_shortcuts()
         self.connect("close-request", self._on_close)
+        self._clear_browser_pages()  # any left by a crash
         self._reload_accounts()
         GLib.timeout_add(1500, self._announce_drafts)
         GLib.timeout_add_seconds(max(1, self.cfg.settings.check_minutes) * 60, self._periodic_check)
@@ -151,6 +153,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.account_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         set_label(self.account_list, "Accounts")
         self.account_list.connect("row-selected", self._on_account_selected)
+        self.account_list.connect("row-activated", self._on_account_activated)
         left.set_start_child(self._pane("Accounts", self.account_list))
 
         self.folder_root = Gio.ListStore(item_type=FolderItem)
@@ -274,6 +277,7 @@ class MainWindow(Gtk.ApplicationWindow):
             "mark-unread": lambda: self.mark_selected(False), "toggle-star": self.toggle_star,
             "refresh": self.refresh, "next-unread": lambda: self.jump_unread(1),
             "prev-unread": lambda: self.jump_unread(-1), "links": self.show_links,
+            "open-in-browser": self.open_in_browser,
             "next-pane": lambda: self.cycle_pane(1), "prev-pane": lambda: self.cycle_pane(-1),
             "focus-accounts": self.focus_accounts, "focus-folders": self.focus_folders,
             "focus-messages": self.focus_messages, "focus-status": self.focus_status,
@@ -427,10 +431,35 @@ class MainWindow(Gtk.ApplicationWindow):
         sess.submit(sess.list_folders, on_done=lambda f, a=acct: self._folders_loaded(a, f),
                     on_error=self._error)
 
+    def _on_account_activated(self, _lb, row):
+        """Enter on an account: open its Inbox and go to the message list. (Moving onto an
+        account with the arrow keys already shows its folders.)"""
+        if row is None:
+            return
+        self.account_list.select_row(row)
+        self._inbox_when_loaded = None
+        if not self._open_inbox():
+            # Its folders are still coming from the server; go there when they are in.
+            self._inbox_when_loaded = row.account.id
+            self.say(f"Opening the Inbox of {row.account.name} when it has loaded")
+
+    def _open_inbox(self) -> bool:
+        for i in range(self.folder_model.get_n_items()):
+            f = self.folder_model.get_item(i).get_item().folder
+            if f and f.special == "inbox":
+                self.folder_sel.set_selected(i)
+                self.focus_messages()
+                return True
+        return False
+
     def _folders_loaded(self, acct: Account, folders: list[Folder]):
         if self.account is None or acct.id != self.account.id:
             return
         self._show_folders(folders)
+        if self._inbox_when_loaded == acct.id:
+            self._inbox_when_loaded = None
+            if not self._open_inbox():
+                self.say("This account has no Inbox")
         sess = self.sessions[acct.id]
         paths = [f.path for f in folders if f.selectable]
         sess.submit(sess.folder_counts, paths, on_done=lambda c, a=acct: self._counts_loaded(a, c))
@@ -839,13 +868,8 @@ class MainWindow(Gtk.ApplicationWindow):
         """Alt+I: open the current account's Inbox and move to its message list."""
         if not self.account:
             return self.say("No accounts. Open the File menu and choose Add Account.")
-        for i in range(self.folder_model.get_n_items()):
-            f = self.folder_model.get_item(i).get_item().folder
-            if f and f.special == "inbox":
-                self.folder_sel.set_selected(i)
-                self.focus_messages()
-                return
-        self.say("This account's Inbox hasn't loaded yet")
+        if not self._open_inbox():
+            self.say("This account's Inbox hasn't loaded yet")
 
     def focus_reading(self):
         self.body.grab_focus()
@@ -1292,6 +1316,46 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cfg.save()
         self.say("Announcing new mail" if on else "Not announcing new mail")
 
+    def _browser_dir(self):
+        return cache_dir() / "browser-view"
+
+    def _clear_browser_pages(self):
+        """Remove the pages made for the browser; they are copies of messages."""
+        folder = self._browser_dir()
+        if folder.is_dir():
+            for page in folder.glob("message-*.html"):
+                try:
+                    page.unlink()
+                except OSError:
+                    pass
+
+    def open_in_browser(self):
+        """Ctrl+Shift+B: show the open message in the web browser, for one whose layout
+        matters or that doesn't read well as text. Nothing is fetched from the internet
+        (see mime.BROWSER_POLICY)."""
+        if not self.shown:
+            return self.say("Open a message first")
+        import os
+        folder = self._browser_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            os.chmod(folder, 0o700)
+            path = folder / f"message-{int(time.time() * 1000)}.html"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(mime.browser_page(self.shown[1]))
+        except OSError as e:
+            return self._error(e)
+
+        def finished(launcher, result):
+            try:
+                launcher.launch_finish(result)
+            except GLib.Error as e:
+                self.say(f"The browser couldn't be opened: {e.message}", True)
+        Gtk.FileLauncher(file=Gio.File.new_for_path(str(path))).launch(self, None, finished)
+        self.say("Opening this message in your web browser. Pictures from the internet are "
+                 "left out.")
+
     def _set_prefer_html(self, on: bool):
         self.cfg.settings.prefer_html = on
         self.cfg.save()
@@ -1418,6 +1482,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_close(self, *_):
         if not self.prepare_close():
             return True
+        self._clear_browser_pages()
         w, h = self.get_default_size()
         self.cfg.settings.window_width, self.cfg.settings.window_height = w, h
         self.cfg.save()

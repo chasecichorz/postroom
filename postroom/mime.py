@@ -1,7 +1,9 @@
 """Turn a raw RFC 822 message into readable text, links and attachments."""
 from __future__ import annotations
 
+import base64
 import email
+import html as html_lib
 import re
 from dataclasses import dataclass, field
 from email import policy
@@ -43,6 +45,10 @@ class ParsedMessage:
     attachments: list[Attachment] = field(default_factory=list)
     has_html: bool = False
     has_plain: bool = False
+    #: The HTML body as it was sent, for opening in a web browser.
+    html: str = ""
+    #: Pictures sent inside the message, by Content-ID: (content type, bytes).
+    inline_images: dict[str, tuple[str, bytes]] = field(default_factory=dict)
 
 
 _BLOCK = {"p", "div", "section", "article", "header", "footer", "main", "aside", "nav", "table",
@@ -186,6 +192,9 @@ def parse(raw: bytes, prefer_html: bool = False) -> ParsedMessage:
     plain = msg.get_body(preferencelist=("plain",))
     html = msg.get_body(preferencelist=("html",))
     pm.has_plain, pm.has_html = plain is not None, html is not None
+    if html is not None:
+        pm.html = _content(html)
+        pm.inline_images = _inline_images(msg)
     if html is not None and (prefer_html or plain is None):
         pm.text, pm.links = html_to_text(_content(html))
     elif plain is not None:
@@ -197,6 +206,44 @@ def parse(raw: bytes, prefer_html: bool = False) -> ParsedMessage:
         pm.text = _content(msg).strip()
     pm.attachments = _attachments(msg)
     return pm
+
+
+def _inline_images(msg: EmailMessage) -> dict[str, tuple[str, bytes]]:
+    out = {}
+    for part in msg.walk():
+        cid = str(part.get("Content-ID", "") or "").strip().strip("<>")
+        if cid and not part.is_multipart() and part.get_content_maintype() == "image":
+            out[cid] = (part.get_content_type(), part.get_payload(decode=True) or b"")
+    return out
+
+
+#: What a web browser is allowed to do with a message opened in it: nothing is fetched from the
+#: internet (so a sender can't tell that the message was opened, which is what hidden pictures
+#: are for), no script runs and no form is sent. Pictures inside the message itself are shown.
+BROWSER_POLICY = ("default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; "
+                  "form-action 'none'; base-uri 'none'")
+
+
+def browser_page(pm: ParsedMessage) -> str:
+    """A web page of a message, for reading in a browser: the sender's HTML if there is any,
+    otherwise the plain text, under a heading with the subject and who it is from."""
+    esc = html_lib.escape
+    if pm.html:
+        def inline(match):
+            image = pm.inline_images.get(match.group(1))
+            if image is None:
+                return match.group(0)
+            return f"data:{image[0]};base64,{base64.b64encode(image[1]).decode('ascii')}"
+        body = re.sub(r"cid:([^\s\"'>)]+)", inline, pm.html)
+    else:
+        body = f'<pre style="white-space: pre-wrap; font: inherit">{esc(pm.text)}</pre>'
+    subject = pm.subject or "(no subject)"
+    lines = [("From", pm.from_), ("To", pm.to), ("Cc", pm.cc), ("Date", pm.date)]
+    header = "".join(f"<p><b>{name}:</b> {esc(value)}</p>" for name, value in lines if value)
+    return ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
+            f"<meta http-equiv=\"Content-Security-Policy\" content=\"{BROWSER_POLICY}\">"
+            f"<title>{esc(subject)}</title></head><body>"
+            f"<h1>{esc(subject)}</h1>{header}<hr>\n{body}\n</body></html>\n")
 
 
 def human_size(n: int) -> str:

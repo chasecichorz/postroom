@@ -147,6 +147,30 @@ class MimeTests(unittest.TestCase):
         self.assertNotIn("p{}", pm.text)
 
 
+    def test_browser_page(self):
+        pm = mime.parse(RAW)
+        page = mime.browser_page(pm)
+        # The policy comes before anything the sender wrote, so it governs all of it.
+        self.assertLess(page.index("Content-Security-Policy"), page.index("the plan"))
+        self.assertIn("default-src 'none'", page)
+        self.assertIn("<a href='https://example.com/x'>the plan</a>", page)
+        self.assertIn("<h1>", page)
+
+    def test_browser_page_inline_picture_and_plain(self):
+        raw = (b"From: a@example.com\r\nSubject: Pic <1>\r\nMIME-Version: 1.0\r\n"
+               b"Content-Type: multipart/related; boundary=R\r\n\r\n"
+               b"--R\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+               b"<p><img src=\"cid:logo@x\"><img src=\"https://tracker.example/p.gif\"></p>\r\n"
+               b"--R\r\nContent-Type: image/png\r\nContent-ID: <logo@x>\r\n"
+               b"Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--R--\r\n")
+        page = mime.browser_page(mime.parse(raw))
+        self.assertIn('src="data:image/png;base64,iVBORw0KGgo="', page)
+        self.assertNotIn("cid:logo@x", page)
+        self.assertIn("Pic &lt;1&gt;", page)
+        plain = mime.browser_page(mime.parse(b"Subject: Hi\r\n\r\n1 < 2 & so on\r\n"))
+        self.assertIn("1 &lt; 2 &amp; so on", plain)
+
+
 class SendingTests(unittest.TestCase):
     def test_reply_all_drops_self(self):
         acct = Account(name="P", email="me@gmail.com")
