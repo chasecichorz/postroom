@@ -57,6 +57,10 @@ class Account:
     def is_gmail(self) -> bool:
         return self.imap_host.lower().endswith(("gmail.com", "googlemail.com"))
 
+    @property
+    def is_icloud(self) -> bool:
+        return self.imap_host.lower().endswith(".mail.me.com")
+
 
 @dataclass
 class Settings:

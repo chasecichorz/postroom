@@ -66,6 +66,14 @@ class FolderTests(unittest.TestCase):
         tree = folder_tree.build(folders)
         self.assertEqual([n.name for n in tree], ["Inbox", "Sent", "Trash", "Work"])
 
+    def test_icloud_folder_names(self):
+        lines = [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren) "/" "Sent Messages"',
+                 b'(\\HasNoChildren) "/" "Deleted Messages"', b'(\\HasNoChildren) "/" "Junk"',
+                 b'(\\HasNoChildren) "/" "Drafts"', b'(\\HasNoChildren) "/" "Archive"']
+        folders = [imap.parse_list_line(x) for x in lines]
+        self.assertEqual([f.special for f in folders],
+                         ["inbox", "sent", "trash", "junk", "drafts", "archive"])
+
 
 class FetchParseTests(unittest.TestCase):
     def test_flags_after_literal(self):

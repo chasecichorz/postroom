@@ -31,7 +31,8 @@ _SPECIAL_FLAGS = {
     "\\important": "important",
 }
 _SPECIAL_NAMES = {
-    "sent": "sent", "sent mail": "sent", "sent items": "sent", "drafts": "drafts",
+    "sent": "sent", "sent mail": "sent", "sent items": "sent", "sent messages": "sent",
+    "drafts": "drafts",
     "trash": "trash", "deleted items": "trash", "deleted messages": "trash", "junk": "junk",
     "spam": "junk", "junk e-mail": "junk", "archive": "archive",
 }

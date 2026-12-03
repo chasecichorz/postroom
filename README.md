@@ -24,6 +24,14 @@ authentication method or create an OAuth registration. For Gmail:
 2. Create an app password at <https://myaccount.google.com/apppasswords>.
 3. In Add Account, enter your Gmail address and that app password. Leave the server settings alone.
 
+For iCloud (addresses ending in icloud.com, me.com or mac.com):
+
+1. Turn on two-factor authentication for your Apple Account if it isn't on already.
+2. Create an app-specific password at <https://account.apple.com>, under Sign-In and
+   Security, App-Specific Passwords.
+3. In Add Account, enter your iCloud address and that password, dashes included. Leave
+   the server settings alone. Your normal Apple Account password will not work.
+
 ### Where your password is kept
 
 If a keyring is running (GNOME Keyring, KWallet, KeePassXC), the app password is stored
