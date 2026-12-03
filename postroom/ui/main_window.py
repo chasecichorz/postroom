@@ -755,18 +755,29 @@ class MainWindow(Gtk.ApplicationWindow):
             return GLib.SOURCE_REMOVE
         self.shown_key = m.key
         self.shown = None
+        # Until this message arrives, don't leave the one before it on show: it would be read
+        # out, and its attachments saved, as if they were this message's.
+        self.body.get_buffer().set_text("Loading message…")
+        set_description(self.body, "")
+        self.att_list.remove_all()
+        self.att_box.set_visible(False)
         sess = self.sessions.get(m.account_id)
         if not sess:
             return GLib.SOURCE_REMOVE
-        sess.submit(sess.fetch_body, m.folder, m.uid,
-                    on_done=lambda raw, m=m: self._body_loaded(m, raw),
+        prefer_html = self.cfg.settings.prefer_html
+
+        def fetch_and_read():
+            # Working out the text is done here on the worker too: a very long or awkward
+            # message must not freeze the window while it is read through.
+            return mime.parse(sess.fetch_body(m.folder, m.uid), prefer_html)
+        sess.submit(fetch_and_read,
+                    on_done=lambda pm, m=m: self._body_loaded(m, pm),
                     on_error=lambda e, m=m: self._body_failed(m, e))
         return GLib.SOURCE_REMOVE
 
-    def _body_loaded(self, m: Message, raw: bytes):
+    def _body_loaded(self, m: Message, pm: mime.ParsedMessage):
         if self.shown_key != m.key:
             return
-        pm = mime.parse(raw, self.cfg.settings.prefer_html)
         self.shown = (m, pm)
         lines = [f"From: {pm.from_ or m.sender}"]
         if pm.to:

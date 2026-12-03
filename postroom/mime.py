@@ -67,12 +67,22 @@ class _HtmlToText(HTMLParser):
         self.href: str | None = None
         self.link_text: list[str] = []
         self.quote = 0
+        # How many newlines the output ends with, and whether it holds anything yet. Kept as
+        # it grows: joining everything to look would make a long message take minutes.
+        self._tail = 0
+        self._any = False
+
+    def _add(self, s: str):
+        if not s:
+            return
+        self.out.append(s)
+        kept = len(s.rstrip("\n"))
+        self._tail = len(s) - kept + (0 if kept else self._tail)
+        self._any = True
 
     def _nl(self, n=1):
-        text = "".join(self.out)
-        have = len(text) - len(text.rstrip("\n"))
-        if text and have < n:
-            self.out.append("\n" * (n - have))
+        if self._any and self._tail < n:
+            self._add("\n" * (n - self._tail))
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -81,12 +91,12 @@ class _HtmlToText(HTMLParser):
         elif self.skip:
             return
         elif tag == "br":
-            self.out.append("\n")
+            self._add("\n")
         elif tag == "li":
             self._nl()
-            self.out.append("• ")
+            self._add("• ")
         elif tag in ("td", "th"):
-            self.out.append("  ")
+            self._add("  ")
         elif tag == "pre":
             self.pre += 1
             self._nl()
@@ -101,7 +111,7 @@ class _HtmlToText(HTMLParser):
         elif tag == "img":
             alt = (a.get("alt") or "").strip()
             if alt and len(alt) < 80:
-                self.out.append(f" {alt} ")
+                self._add(f" {alt} ")
 
     def handle_endtag(self, tag):
         if tag in _SKIP:
@@ -129,7 +139,7 @@ class _HtmlToText(HTMLParser):
             data = re.sub(r"\s+", " ", data)
         if self.href is not None:
             self.link_text.append(data)
-        self.out.append(data)
+        self._add(data)
 
     def text(self) -> str:
         lines = [ln.strip() if not self.pre else ln.rstrip() for ln in "".join(self.out).split("\n")]
@@ -166,6 +176,20 @@ def _links_in_text(text: str) -> list[Link]:
     return out
 
 
+def safe_filename(name: str | None, fallback: str = "attachment") -> str:
+    """A sender chooses an attachment's name, so it is cut down to a plain file name before
+    it is shown or offered in a Save box: no folders (either kind of slash), no leading dots
+    or "~", no control characters. Otherwise a name like ../../.bashrc could save the file
+    somewhere other than the folder you chose."""
+    name = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(ch for ch in name if ch.isprintable())
+    name = name.strip().lstrip(".~ ").strip()
+    if len(name) > 150:
+        stem, dot, ext = name.rpartition(".")
+        name = stem[:150 - len(ext) - 1] + dot + ext if dot and len(ext) <= 10 else name[:150]
+    return name or fallback
+
+
 def _attachments(msg: EmailMessage) -> list[Attachment]:
     out = []
     for part in msg.walk():
@@ -176,10 +200,10 @@ def _attachments(msg: EmailMessage) -> list[Attachment]:
         if disp == "attachment" or (filename and disp != "inline") or \
                 (filename and part.get_content_maintype() not in ("text", "image")):
             data = part.get_payload(decode=True) or b""
-            out.append(Attachment(filename or "attachment", part.get_content_type(), data))
+            out.append(Attachment(safe_filename(filename), part.get_content_type(), data))
         elif part.get_content_type() == "message/rfc822":
-            out.append(Attachment((filename or "attached message") + ".eml", "message/rfc822",
-                                  part.as_bytes()))
+            out.append(Attachment(safe_filename(filename, "attached message") + ".eml",
+                                  "message/rfc822", part.as_bytes()))
     return out
 
 
@@ -223,10 +247,27 @@ def _inline_images(msg: EmailMessage) -> dict[str, tuple[str, bytes]]:
 BROWSER_POLICY = ("default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; "
                   "form-action 'none'; base-uri 'none'")
 
+#: Tags the policy above does not stop. A "refresh" meta tag sends the browser to another
+#: address by itself, link can look an address up ahead of time, and base changes where every
+#: link in the message goes. None of them is needed to read a message, so they are removed.
+_PAGE_TAGS = re.compile(r"<\s*/?\s*(?:meta|link|base)\b[^>]*>?", re.I)
+
+
+def _without_page_tags(html: str) -> str:
+    # Again and again, until nothing is left: removing one tag can join the pieces of another
+    # ("<me<meta>ta ...>").
+    while True:
+        cleaned = _PAGE_TAGS.sub("", html)
+        if cleaned == html:
+            return cleaned
+        html = cleaned
+
 
 def browser_page(pm: ParsedMessage) -> str:
     """A web page of a message, for reading in a browser: the sender's HTML if there is any,
-    otherwise the plain text, under a heading with the subject and who it is from."""
+    otherwise the plain text, under a heading with the subject and who it is from. The
+    sender's HTML cannot take the browser anywhere by itself: see BROWSER_POLICY and
+    _PAGE_TAGS. Links you follow yourself still work."""
     esc = html_lib.escape
     if pm.html:
         def inline(match):
@@ -234,7 +275,7 @@ def browser_page(pm: ParsedMessage) -> str:
             if image is None:
                 return match.group(0)
             return f"data:{image[0]};base64,{base64.b64encode(image[1]).decode('ascii')}"
-        body = re.sub(r"cid:([^\s\"'>)]+)", inline, pm.html)
+        body = re.sub(r"cid:([^\s\"'>)]+)", inline, _without_page_tags(pm.html))
     else:
         body = f'<pre style="white-space: pre-wrap; font: inherit">{esc(pm.text)}</pre>'
     subject = pm.subject or "(no subject)"

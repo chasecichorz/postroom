@@ -170,6 +170,47 @@ class MimeTests(unittest.TestCase):
         plain = mime.browser_page(mime.parse(b"Subject: Hi\r\n\r\n1 < 2 & so on\r\n"))
         self.assertIn("1 &lt; 2 &amp; so on", plain)
 
+    def test_browser_page_cannot_send_the_browser_anywhere(self):
+        def page_for(html: bytes) -> str:
+            return mime.browser_page(mime.parse(
+                b"Subject: Hi\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html))
+        page = page_for(b'<html><head><META\n http-equiv="refresh" content="0;url=https://evil.example/t">'
+                        b'<link rel="dns-prefetch" href="//evil.example"><base href="https://evil.example/">'
+                        b'</head><body><p>Hello</p><me<meta x>ta http-equiv=refresh content="0;url=//evil.example">'
+                        b'<meta http-equiv=refresh content="0;url=//evil.example"</body></html>')
+        body = page.split("<hr>", 1)[1].lower()
+        for tag in ("<meta", "<link", "<base"):
+            self.assertNotIn(tag, body)
+        self.assertIn("<p>hello</p>", body)
+        # Our own policy line is still there, once, and ordinary links are untouched.
+        self.assertEqual(page.count("Content-Security-Policy"), 1)
+        self.assertIn('<a href="https://example.com/">x</a>',
+                      page_for(b'<p><a href="https://example.com/">x</a> base64 baseline</p>'))
+
+    def test_long_html_is_read_quickly(self):
+        html = "<p>x</p>" * 40000
+        start = time.monotonic()
+        text, _links = mime.html_to_text(html)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(text.count("x"), 40000)
+        self.assertTrue(text.startswith("x\n\nx\n\nx"))
+
+    def test_attachment_names_are_plain_file_names(self):
+        for sent, want in (("../../.config/autostart/update.desktop", "update.desktop"),
+                           ("~/.bashrc", "bashrc"), ("/etc/passwd", "passwd"),
+                           ("C:\\Users\\x\\evil.exe", "evil.exe"), ("..", "attachment"),
+                           ("re\nport\x00.pdf", "report.pdf"), ("", "attachment"),
+                           (None, "attachment"), ("plan.pdf", "plan.pdf"),
+                           ("Größe 2026.pdf", "Größe 2026.pdf")):
+            self.assertEqual(mime.safe_filename(sent), want, sent)
+        self.assertLessEqual(len(mime.safe_filename("a" * 400 + ".pdf")), 150)
+        self.assertTrue(mime.safe_filename("a" * 400 + ".pdf").endswith(".pdf"))
+        raw = (b"Subject: Hi\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n"
+               b"--B\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+               b"--B\r\nContent-Type: application/octet-stream\r\n"
+               b"Content-Disposition: attachment; filename=\"../../.bashrc\"\r\n\r\nx\r\n--B--\r\n")
+        self.assertEqual([a.filename for a in mime.parse(raw).attachments], ["bashrc"])
+
 
 class SendingTests(unittest.TestCase):
     def test_reply_all_drops_self(self):
