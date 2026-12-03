@@ -119,6 +119,18 @@ class ThreadTests(unittest.TestCase):
         self.assertEqual(threads.friendly_date(time.mktime((2025, 3, 4, 9, 0, 0, 0, 0, -1)), now),
                          "March 4, 2025")
 
+    def test_absurd_dates(self):
+        # A sender can write any date. One past the year 9999 used to break the row and search.
+        self.assertEqual(threads.friendly_date(1e18), "")
+        header = b"From: a@example.com\r\nSubject: Hi\r\nDate: Fri, 31 Dec 9999 23:59:59 -1400\r\n\r\n"
+        meta = b'1 (UID 7 INTERNALDATE "03-Nov-2026 10:00:00 +0000" FLAGS ()'
+        m = imap.parse_header_block("a", "INBOX", meta, header)
+        self.assertEqual(time.gmtime(m.date_ts)[:3], (2026, 11, 3))   # the day it arrived
+        from postroom.search import Query
+        m.date_ts = 1e18   # one already saved from before
+        self.assertFalse(Query(since="2026-01-01").matches(m))
+        self.assertTrue(Query().matches(m))
+
 
 RAW = (b"From: Ann <ann@example.com>\r\nTo: me@gmail.com, Cy <cy@example.com>\r\n"
        b"Cc: me@gmail.com\r\nSubject: Plans\r\nMessage-ID: <abc@example.com>\r\n"

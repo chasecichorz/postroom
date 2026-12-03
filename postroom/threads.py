@@ -36,7 +36,10 @@ def group(messages: list[Message], conversations: bool) -> list[list[Message]]:
 def friendly_date(ts: float, now: float | None = None) -> str:
     if not ts:
         return ""
-    d = datetime.fromtimestamp(ts)
+    try:
+        d = datetime.fromtimestamp(ts)
+    except (ValueError, OverflowError, OSError):
+        return ""   # a date no calendar can hold
     today = datetime.fromtimestamp(now or time.time()).date()
     clock = d.strftime("%I:%M %p").lstrip("0")
     if d.date() == today:

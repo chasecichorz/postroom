@@ -48,7 +48,12 @@ class Query:
         self.criteria()
         if self.unread and message.seen or self.starred and not message.flagged:
             return False
-        date = datetime.fromtimestamp(message.date_ts).strftime('%Y-%m-%d')
+        try:
+            date = datetime.fromtimestamp(message.date_ts).strftime('%Y-%m-%d')
+        except (ValueError, OverflowError, OSError):
+            date = ''   # a date no calendar can hold: it is in no date range
+        if not date and (self.since or self.before):
+            return False
         if self.since and date < self.since or self.before and date >= self.before:
             return False
         text = {'from': message.sender + ' ' + message.from_addr,

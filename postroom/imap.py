@@ -123,6 +123,11 @@ def _addr_list(value: str) -> list[tuple[str, str]]:
         return []
 
 
+#: Dates outside 1970 to 2100 are taken as nonsense (a sender can write any date at all) and
+#: the day the server received the message is used instead.
+_LATEST_DATE = 4102444800.0
+
+
 def parse_header_block(account_id: str, folder: str, meta: bytes, header: bytes) -> Message | None:
     m = _UID_RE.search(meta)
     if not m:
@@ -144,7 +149,9 @@ def parse_header_block(account_id: str, folder: str, meta: bytes, header: bytes)
     ts = 0.0
     try:
         ts = parsedate_to_datetime(date_hdr).timestamp() if date_hdr else 0.0
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
+        ts = 0.0
+    if not 0 < ts < _LATEST_DATE:
         ts = 0.0
     if not ts:
         it = imaplib.Internaldate2tuple(meta)
