@@ -29,6 +29,7 @@ ACCELS = {
     "win.prev-unread": ["<Alt>Up"],
     "win.links": ["<Control><Shift>o"],
     "win.prefer-html": ["<Control><Shift>h"],
+    "win.open-in-browser": ["<Control><Shift>b"],
     "win.shortcuts": ["F1"],
     "win.next-pane": ["F6"],
     "win.prev-pane": ["<Shift>F6"],
@@ -56,7 +57,7 @@ MESSAGE_SECTIONS = [
     [("_Delete", "win.delete"), ("Arc_hive", "win.archive"), ("_Move to Folder…", "win.move")],
     [("Mark as R_ead", "win.mark-read"), ("Mark as _Unread", "win.mark-unread"),
      ("_Star or Unstar  (K)", "win.toggle-star")],
-    [("_Links in Message…", "win.links")],
+    [("_Links in Message…", "win.links"), ("Open in Web _Browser", "win.open-in-browser")],
 ]
 
 

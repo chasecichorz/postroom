@@ -125,6 +125,7 @@ SHORTCUTS = """Main window
 F6 / Shift+F6: next / previous pane (accounts, folders, messages, reading pane)
 Ctrl+1: account list.  Ctrl+2: folder tree.  Ctrl+3: message list.  Ctrl+9: status bar
 Alt+I: go to the Inbox
+Enter on an account: open that account's Inbox
 Alt+A: attachments of the open message
 F10: menu bar.  Shift+F10 or the Menu key: actions for the selected message
 
@@ -144,6 +145,7 @@ Ctrl+Q: mark as read.  Ctrl+U: mark as unread.  K: star or unstar
 Alt+Down / Alt+Up: next / previous unread message
 Ctrl+Shift+O: list the links in the open message
 Ctrl+Shift+H: switch between the plain text and formatted versions
+Ctrl+Shift+B: open the message in your web browser (nothing is fetched from the internet)
 F5: check for new mail
 
 Compose window
