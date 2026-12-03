@@ -185,7 +185,15 @@ class ImapClient:
             ctx = ssl.create_default_context()
             if self.account.imap_security == "starttls":
                 conn = imaplib.IMAP4(self.account.imap_host, self.account.imap_port, timeout=30)
-                conn.starttls(ssl_context=ctx)
+                try:
+                    conn.starttls(ssl_context=ctx)
+                except Exception:
+                    # Don't leave the unencrypted connection open behind us.
+                    try:
+                        conn.shutdown()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
             else:
                 conn = imaplib.IMAP4_SSL(self.account.imap_host, self.account.imap_port,
                                          ssl_context=ctx, timeout=30)
