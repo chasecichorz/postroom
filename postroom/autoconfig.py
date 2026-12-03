@@ -17,8 +17,14 @@ The lookups run in Thunderbird's order, and the first one that answers wins:
 4. Guessing: try imap.<domain> and mail.<domain> on the standard ports.
 
 Thunderbird also tries plain-HTTP and sends the email address to the provider. Postroom
-only uses HTTPS, so an attacker on the network can't hand it fake servers, and sends just
-the domain.
+only fetches settings over HTTPS, and sends just the domain.
+
+Steps 1 and 2 can be trusted: the answer comes over HTTPS from the provider's own domain
+or from Thunderbird. Steps 3 and 4 cannot, quite. The MX record is found with an ordinary
+DNS question, which someone in control of the network (hostile Wi-Fi, say) can answer
+falsely and so point Postroom at servers of their own; guessed names rest on DNS as well.
+So for those, needs_confirmation() is true, and the account window reads the servers out
+and waits for a second Save before any password is sent.
 """
 from __future__ import annotations
 
@@ -167,6 +173,13 @@ def from_isp(domain: str) -> ServerConfig:
         except Exception as e:  # noqa: BLE001
             errors.append(e)
     raise LookupError(f"Provider has no autoconfig: {errors[-1]}")
+
+
+def needs_confirmation(cfg: ServerConfig) -> bool:
+    """True when the settings were found in a way a hostile network could have faked (the
+    MX record, or guessing), so you should hear the servers before your password goes to
+    them. Settings from the provider itself or from Thunderbird's database are trusted."""
+    return cfg.source not in ("isp", "db", "built-in")
 
 
 def from_db(domain: str) -> ServerConfig:

@@ -298,6 +298,16 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual((saved.id, saved.auth, saved.account_type), ('preserved', 'oauth2', 'gmail'))
 
 
+    def test_servers_found_by_dns_alone_must_be_confirmed(self):
+        from postroom import autoconfig
+        from postroom.ui.account_dialog import GMAIL
+        server = autoconfig.Server('imap.example.com', 993, autoconfig.SSL)
+        for source, ask in (('isp', False), ('db', False), ('mx', True), ('guess', True), ('', True)):
+            cfg = autoconfig.ServerConfig(server, server, 'x', source)
+            self.assertEqual(autoconfig.needs_confirmation(cfg), ask, source)
+        self.assertFalse(autoconfig.needs_confirmation(GMAIL))
+
+
 class PasswordInputTests(unittest.TestCase):
     def test_other_provider_password_preserves_spaces(self):
         from types import SimpleNamespace
