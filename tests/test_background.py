@@ -51,6 +51,21 @@ class BackgroundTest(unittest.TestCase):
         self.assertEqual([m.subject for m in self.checker.check_account(self.acct)],
                          ["New since the app closed"])
 
+    def test_one_account_dropping_the_connection_does_not_skip_the_rest(self):
+        import imaplib
+        other = Account(name="Work", email="me@work.example")
+        Config(accounts=[other, self.acct]).save()
+        checked = []
+
+        def check(acct):
+            checked.append(acct.name)
+            if acct is not None and acct.name == "Work":
+                raise imaplib.IMAP4.abort("socket error: EOF")
+            return []
+        self.checker.check_account = check
+        self.checker.check_all()
+        self.assertEqual(checked, ["Work", "Personal"])
+
     def test_quiet_while_the_app_is_open(self):
         cfg = Config(accounts=[self.acct])
         cfg.save()

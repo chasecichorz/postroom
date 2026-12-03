@@ -12,6 +12,7 @@ Only one copy runs at a time.
 from __future__ import annotations
 
 import fcntl
+import imaplib
 import logging
 import shutil
 import signal
@@ -123,7 +124,9 @@ class Checker:
         for acct in cfg.accounts:
             try:
                 fresh = self.check_account(acct)
-            except (ImapError, credentials.CredentialError, OSError) as e:
+            except (ImapError, credentials.CredentialError, OSError, imaplib.IMAP4.error) as e:
+                # imaplib has its own error for a connection that drops partway. One account
+                # failing must not stop the others being checked.
                 log.warning("%s: %s", acct.name, e)
                 continue
             if fresh and not quiet:

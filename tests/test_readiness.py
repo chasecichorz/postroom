@@ -146,6 +146,54 @@ class SessionTests(unittest.TestCase):
         self.assertIn('no Sent folder', result.warning)
         self.assertEqual(self.repo.list(), [])
 
+    def test_send_from_an_unopened_account_still_finds_sent(self):
+        from postroom.models import Folder
+        self.account.imap_host = 'mail.example.com'
+        self.session.folders = []   # this account was never selected in the window
+        self.store.save_folders(self.account.id, [Folder(path='Sent', name='Sent', delimiter='/', special='sent')])
+        with patch('postroom.session.credentials.secret', return_value='fake'), \
+             patch('postroom.sending.send', return_value=sending.SendResult(['ann@example.com'])):
+            result = self.session.send(sending.Draft(to='ann@example.com'))
+        self.assertEqual(self.session.client.append.call_args[0][0], 'Sent')
+        self.assertNotIn('no Sent folder', result.warning)
+
+    def test_closing_keeps_queued_changes_and_drops_queued_reads(self):
+        import threading
+        gate, order = threading.Event(), []
+        self.session.client.close = lambda: order.append('bye')
+
+        def sync_folder(path):          # a read that is running when the window closes
+            gate.wait(5)
+            order.append('sync')
+
+        def fetch_body(path, uid):      # a read still waiting its turn
+            order.append('fetch')
+
+        def move(path, uids, dest):     # a change you were already told had happened
+            order.append('move')
+
+        def set_flag(path, uids, flag, on):
+            order.append('flag')
+        self.session.submit(sync_folder, 'INBOX')
+        self.session.submit(fetch_body, 'INBOX', 1)
+        self.session.submit(move, 'INBOX', [1], 'Trash')
+        self.session.submit(set_flag, 'INBOX', [2], '\\Seen', True)
+        self.session.shutdown()
+        gate.set()
+        self.session.pool.shutdown(wait=True)
+        self.assertEqual(order, ['sync', 'move', 'flag', 'bye'])
+
+    def test_changes_are_dropped_once_closing_has_taken_too_long(self):
+        done = []
+
+        def move(path, uids, dest):
+            done.append(uids)
+        self.session.CLOSING_TIME = -1
+        self.session.shutdown()
+        with self.assertRaises(RuntimeError):   # the queue is closed to new work
+            self.session.submit(move, 'INBOX', [1], 'Trash')
+        self.assertEqual(done, [])
+
     def test_search_does_not_pollute_history_cache(self):
         recent = Message(self.account.id, 'INBOX', 100, subject='Recent')
         older = Message(self.account.id, 'INBOX', 2, subject='Found in search')
@@ -183,6 +231,36 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(more)
         self.session.sync_folder('INBOX')
         self.assertEqual(len(self.store.uids(self.account.id, 'INBOX')), 1015)
+
+
+class SentCopyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = DraftStore(Path(self.temp.name) / 'drafts.db')
+        self.addCleanup(self.repo.close)
+
+    def _sent(self, account):
+        draft = sending.Draft(to='ann@example.com')
+        draft.delivery_state = 'sent'
+        self.repo.accepted(account, draft, b'raw', ['ann@example.com'])
+
+    def test_old_and_surplus_copies_are_cleared_out(self):
+        self.repo.SENT_COPIES_KEPT = 3
+        for _ in range(5):
+            self._sent('a')
+        self.assertEqual(len(self.repo.list_sent()), 3)
+        with self.repo.lock, self.repo.db:
+            self.repo.db.execute('UPDATE sent_copies SET created = created - 91 * 86400 '
+                                 'WHERE id = (SELECT min(id) FROM sent_copies)')
+        self._sent('a')
+        self.assertEqual(len(self.repo.list_sent()), 3)   # the newest three, none too old
+
+    def test_removing_an_account_removes_its_copies_only(self):
+        self._sent('a')
+        self._sent('b')
+        self.repo.forget_account('a')
+        self.assertEqual([row[1] for row in self.repo.list_sent()], ['b'])
 
 
 class SearchTests(unittest.TestCase):
@@ -248,6 +326,16 @@ class ProviderTests(unittest.TestCase):
                                  smtp_host=field('smtp.gmail.com'), smtp_port=field('465'))
         saved = AccountDialog._account_from_fields(dialog, original.email, original.auth)
         self.assertEqual((saved.id, saved.auth, saved.account_type), ('preserved', 'oauth2', 'gmail'))
+
+
+    def test_servers_found_by_dns_alone_must_be_confirmed(self):
+        from postroom import autoconfig
+        from postroom.ui.account_dialog import GMAIL
+        server = autoconfig.Server('imap.example.com', 993, autoconfig.SSL)
+        for source, ask in (('isp', False), ('db', False), ('mx', True), ('guess', True), ('', True)):
+            cfg = autoconfig.ServerConfig(server, server, 'x', source)
+            self.assertEqual(autoconfig.needs_confirmation(cfg), ask, source)
+        self.assertFalse(autoconfig.needs_confirmation(GMAIL))
 
 
 class PasswordInputTests(unittest.TestCase):

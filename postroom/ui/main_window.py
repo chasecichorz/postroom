@@ -134,6 +134,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._clear_browser_pages()  # any left by a crash
         self._reload_accounts()
         GLib.timeout_add(1500, self._announce_drafts)
+        if self.cfg.problem:
+            GLib.timeout_add(2500, lambda: self.say(self.cfg.problem, important=True) or False)
         GLib.timeout_add_seconds(max(1, self.cfg.settings.check_minutes) * 60, self._periodic_check)
 
     # ===== construction =====================================================================
@@ -755,18 +757,29 @@ class MainWindow(Gtk.ApplicationWindow):
             return GLib.SOURCE_REMOVE
         self.shown_key = m.key
         self.shown = None
+        # Until this message arrives, don't leave the one before it on show: it would be read
+        # out, and its attachments saved, as if they were this message's.
+        self.body.get_buffer().set_text("Loading message…")
+        set_description(self.body, "")
+        self.att_list.remove_all()
+        self.att_box.set_visible(False)
         sess = self.sessions.get(m.account_id)
         if not sess:
             return GLib.SOURCE_REMOVE
-        sess.submit(sess.fetch_body, m.folder, m.uid,
-                    on_done=lambda raw, m=m: self._body_loaded(m, raw),
+        prefer_html = self.cfg.settings.prefer_html
+
+        def fetch_and_read():
+            # Working out the text is done here on the worker too: a very long or awkward
+            # message must not freeze the window while it is read through.
+            return mime.parse(sess.fetch_body(m.folder, m.uid), prefer_html)
+        sess.submit(fetch_and_read,
+                    on_done=lambda pm, m=m: self._body_loaded(m, pm),
                     on_error=lambda e, m=m: self._body_failed(m, e))
         return GLib.SOURCE_REMOVE
 
-    def _body_loaded(self, m: Message, raw: bytes):
+    def _body_loaded(self, m: Message, pm: mime.ParsedMessage):
         if self.shown_key != m.key:
             return
-        pm = mime.parse(raw, self.cfg.settings.prefer_html)
         self.shown = (m, pm)
         lines = [f"From: {pm.from_ or m.sender}"]
         if pm.to:
@@ -958,7 +971,22 @@ class MainWindow(Gtk.ApplicationWindow):
         where = self.folder.display_name
         tail = f"{where} is now empty" if left == 0 else f"{left} left in {where}"
         self.say(f"{spoken}{what}. {tail}")
-        on_error = lambda e: (self._error(e), self._request_search() if self._search else self.sync_current())  # noqa: E731
+        acct = self.account
+
+        def on_error(e):
+            # The server didn't do it (or we can't tell): put the messages back on this
+            # computer's list, so they aren't hidden while still on the server. If the
+            # server did do it after all, the next check takes them off again.
+            self.store.upsert(msgs)
+            if self.account and self.folder and self.account.id == acct.id and self.folder.path == path:
+                if item and unread:
+                    item.unread += unread
+                    item.revision += 1
+                if self._search is None:
+                    self._populate(self.store.messages(acct.id, path),
+                                   keep_pos=self.msg_sel.get_selected())
+            self._error(e)
+            self._request_search() if self._search else self.sync_current()
         if forever:
             sess.submit(sess.delete_forever, path, uids, on_error=on_error)
         else:
@@ -1426,6 +1454,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.cfg.save()
             credentials.forget(acct)
             self.store.forget_account(acct.id)
+            self.app.drafts.forget_account(acct.id)
             self.account = None
             self.folder = None
             self.folder_root.remove_all()

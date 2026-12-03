@@ -87,8 +87,9 @@ class AccountDialog(Gtk.Window):
         help_label.add_css_class("dim")
         grid.attach(help_label, 0, 6, 2, 1)
 
-        exp = Gtk.Expander(label="_Server settings (found for you; change only if needed)",
-                           use_underline=True)
+        self._closed = False   # the window was closed: a check still running must not save
+        self.server_settings = exp = Gtk.Expander(
+            label="_Server settings (found for you; change only if needed)", use_underline=True)
         sgrid = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=8)
         exp.set_child(sgrid)
         self.imap_host = self._field(sgrid, 0, "_IMAP server")
@@ -130,13 +131,19 @@ class AccountDialog(Gtk.Window):
         for e in (self.imap_host, self.imap_port, self.smtp_host, self.smtp_port):
             e.connect("changed", self._server_changed)
         self.account_type.connect("notify::selected", self._type_changed)
-        self.connect("close-request", lambda *_: (self._signin and self._signin.cancel(), False)[1])
+        self.connect("close-request", self._on_close)
 
         kc = Gtk.EventControllerKey()
         kc.connect("key-pressed", lambda _c, kv, _k, _s: (self.close(), True)[1]
                    if kv == Gdk.KEY_Escape else False)
         self.add_controller(kc)
         (self.email if not account else self.password).grab_focus()
+
+    def _on_close(self, *_):
+        self._closed = True
+        if self._signin:
+            self._signin.cancel()
+        return False
 
     def _type_changed(self, *_):
         self._selected_type = ACCOUNT_TYPES[self.account_type.get_selected()][0]
@@ -268,6 +275,8 @@ class AccountDialog(Gtk.Window):
                        "Open Server settings and enter them.")
                 GLib.idle_add(lambda: self._failed(msg, self.email) and False)
                 return
+            if self._closed:
+                return
             if cfg is not None:
                 done = threading.Event()
 
@@ -277,6 +286,11 @@ class AccountDialog(Gtk.Window):
                     return False
                 GLib.idle_add(fill)
                 done.wait()
+                if autoconfig.needs_confirmation(cfg):
+                    # Found in a way a hostile network could fake. Say which servers, and
+                    # send nothing until Save is pressed again.
+                    GLib.idle_add(lambda: self._confirm_servers(cfg) and False)
+                    return
             holder = {}
 
             def make():
@@ -299,6 +313,20 @@ class AccountDialog(Gtk.Window):
                 err = f"Something went wrong: {e}"
                 GLib.idle_add(lambda: self._failed(err, self._password_widget()) and False)
         threading.Thread(target=run, daemon=True).start()
+
+    def _confirm_servers(self, cfg: autoconfig.ServerConfig):
+        self._busy(False)
+        self._signin = None
+        # From here on these are the servers in the fields, used as they stand: pressing
+        # Save again does not look them up a second time.
+        self._servers_edited = True
+        self.server_settings.set_expanded(True)
+        self._show_error(
+            f"Postroom found these mail servers for this address, but couldn't confirm them "
+            f"with your provider: incoming {cfg.incoming.hostname}, outgoing "
+            f"{cfg.outgoing.hostname}. Nothing has been sent to them yet. If they look right, "
+            f"press Save (or Sign in with browser) again. If not, correct them in Server "
+            f"settings first.")
 
     def _failed(self, msg: str, focus=None):
         self._busy(False)
@@ -342,6 +370,8 @@ class AccountDialog(Gtk.Window):
                 hint = (" Make sure you used an app password." if acct.is_gmail and not keep_oauth
                         and "fail" in str(e).lower() else "")
                 raise ImapError(str(e) + hint) from e
+            if self._closed:   # cancelled while it was checking: save nothing
+                return
             if not keep_oauth:
                 passwords.store(acct.id, f"Postroom: {acct.email}", secret)
             GLib.idle_add(lambda: self._done(acct) and False)
@@ -362,6 +392,8 @@ class AccountDialog(Gtk.Window):
             GLib.idle_add(lambda: announce(self, "Signed in. Checking the account, please wait")
                           and False)
             check_login(acct, tokens.access_token)
+            if self._closed:
+                return
             credentials.save_oauth(acct, tokens)
             if acct.is_gmail and not tokens.grants(oauth2.GOOGLE_CONTACTS_SCOPE):
                 self._note = ("Signed in for mail. Google didn't allow contacts, so Postroom "

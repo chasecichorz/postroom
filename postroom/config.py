@@ -74,6 +74,8 @@ class Settings:
 class Config:
     accounts: list[Account] = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
+    #: Set by load() when the settings file could not be read properly: what to tell you.
+    problem: str = field(default="", compare=False)
 
     @property
     def path(self) -> Path:
@@ -83,23 +85,59 @@ class Config:
     def load(cls) -> "Config":
         cfg = cls()
         try:
-            data = json.loads(cfg.path.read_text())
-        except (OSError, ValueError):
+            text = cfg.path.read_text()
+        except FileNotFoundError:
             return cfg
+        except (OSError, ValueError) as e:   # ValueError: not text at all
+            return cfg._damaged(f"it couldn't be read ({e})")
+        try:
+            data = json.loads(text)
+            if not isinstance(data, dict):
+                raise ValueError("not a settings file")
+        except ValueError:
+            return cfg._damaged("it was damaged")
         known_a = {f.name for f in fields(Account)}
         known_s = {f.name for f in fields(Settings)}
-        cfg.accounts = [Account(**{k: v for k, v in a.items() if k in known_a})
-                        for a in data.get("accounts", [])]
-        cfg.settings = Settings(**{k: v for k, v in data.get("settings", {}).items() if k in known_s})
+        skipped = 0
+        accounts = data.get("accounts", [])
+        for a in accounts if isinstance(accounts, list) else []:
+            try:
+                cfg.accounts.append(Account(**{k: v for k, v in a.items() if k in known_a}))
+            except (TypeError, AttributeError):   # an entry without a name or address
+                skipped += 1
+        try:
+            cfg.settings = Settings(**{k: v for k, v in data.get("settings", {}).items()
+                                       if k in known_s})
+        except (TypeError, AttributeError):
+            pass
+        if skipped:
+            cfg._damaged(f"{skipped} account{'s' if skipped != 1 else ''} in it couldn't be read")
         return cfg
+
+    def _damaged(self, why: str) -> "Config":
+        """The settings file is no good. Keep it under another name instead of saving an
+        empty one over it when Postroom closes, so the accounts in it are not lost for good."""
+        kept = self.path.with_name("config.damaged.json")
+        try:
+            self.path.replace(kept)
+            where = f" The old file was kept as {kept}."
+        except OSError:
+            where = ""
+        self.problem = f"Postroom's settings file couldn't be used: {why}.{where}"
+        return self
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({
-            "accounts": [asdict(a) for a in self.accounts],
-            "settings": asdict(self.settings),
-        }, indent=2))
+        with open(tmp, "w") as f:
+            f.write(json.dumps({
+                "accounts": [asdict(a) for a in self.accounts],
+                "settings": asdict(self.settings),
+            }, indent=2))
+            # On the disk before it replaces the old file, so a power cut can't leave an
+            # empty settings file behind.
+            f.flush()
+            os.fsync(f.fileno())
         tmp.replace(self.path)
 
     def account(self, account_id: str) -> Account | None:

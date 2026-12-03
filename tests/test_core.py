@@ -119,6 +119,18 @@ class ThreadTests(unittest.TestCase):
         self.assertEqual(threads.friendly_date(time.mktime((2025, 3, 4, 9, 0, 0, 0, 0, -1)), now),
                          "March 4, 2025")
 
+    def test_absurd_dates(self):
+        # A sender can write any date. One past the year 9999 used to break the row and search.
+        self.assertEqual(threads.friendly_date(1e18), "")
+        header = b"From: a@example.com\r\nSubject: Hi\r\nDate: Fri, 31 Dec 9999 23:59:59 -1400\r\n\r\n"
+        meta = b'1 (UID 7 INTERNALDATE "03-Nov-2026 10:00:00 +0000" FLAGS ()'
+        m = imap.parse_header_block("a", "INBOX", meta, header)
+        self.assertEqual(time.gmtime(m.date_ts)[:3], (2026, 11, 3))   # the day it arrived
+        from postroom.search import Query
+        m.date_ts = 1e18   # one already saved from before
+        self.assertFalse(Query(since="2026-01-01").matches(m))
+        self.assertTrue(Query().matches(m))
+
 
 RAW = (b"From: Ann <ann@example.com>\r\nTo: me@gmail.com, Cy <cy@example.com>\r\n"
        b"Cc: me@gmail.com\r\nSubject: Plans\r\nMessage-ID: <abc@example.com>\r\n"
@@ -169,6 +181,47 @@ class MimeTests(unittest.TestCase):
         self.assertIn("Pic &lt;1&gt;", page)
         plain = mime.browser_page(mime.parse(b"Subject: Hi\r\n\r\n1 < 2 & so on\r\n"))
         self.assertIn("1 &lt; 2 &amp; so on", plain)
+
+    def test_browser_page_cannot_send_the_browser_anywhere(self):
+        def page_for(html: bytes) -> str:
+            return mime.browser_page(mime.parse(
+                b"Subject: Hi\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html))
+        page = page_for(b'<html><head><META\n http-equiv="refresh" content="0;url=https://evil.example/t">'
+                        b'<link rel="dns-prefetch" href="//evil.example"><base href="https://evil.example/">'
+                        b'</head><body><p>Hello</p><me<meta x>ta http-equiv=refresh content="0;url=//evil.example">'
+                        b'<meta http-equiv=refresh content="0;url=//evil.example"</body></html>')
+        body = page.split("<hr>", 1)[1].lower()
+        for tag in ("<meta", "<link", "<base"):
+            self.assertNotIn(tag, body)
+        self.assertIn("<p>hello</p>", body)
+        # Our own policy line is still there, once, and ordinary links are untouched.
+        self.assertEqual(page.count("Content-Security-Policy"), 1)
+        self.assertIn('<a href="https://example.com/">x</a>',
+                      page_for(b'<p><a href="https://example.com/">x</a> base64 baseline</p>'))
+
+    def test_long_html_is_read_quickly(self):
+        html = "<p>x</p>" * 40000
+        start = time.monotonic()
+        text, _links = mime.html_to_text(html)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(text.count("x"), 40000)
+        self.assertTrue(text.startswith("x\n\nx\n\nx"))
+
+    def test_attachment_names_are_plain_file_names(self):
+        for sent, want in (("../../.config/autostart/update.desktop", "update.desktop"),
+                           ("~/.bashrc", "bashrc"), ("/etc/passwd", "passwd"),
+                           ("C:\\Users\\x\\evil.exe", "evil.exe"), ("..", "attachment"),
+                           ("re\nport\x00.pdf", "report.pdf"), ("", "attachment"),
+                           (None, "attachment"), ("plan.pdf", "plan.pdf"),
+                           ("Größe 2026.pdf", "Größe 2026.pdf")):
+            self.assertEqual(mime.safe_filename(sent), want, sent)
+        self.assertLessEqual(len(mime.safe_filename("a" * 400 + ".pdf")), 150)
+        self.assertTrue(mime.safe_filename("a" * 400 + ".pdf").endswith(".pdf"))
+        raw = (b"Subject: Hi\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n"
+               b"--B\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+               b"--B\r\nContent-Type: application/octet-stream\r\n"
+               b"Content-Disposition: attachment; filename=\"../../.bashrc\"\r\n\r\nx\r\n--B--\r\n")
+        self.assertEqual([a.filename for a in mime.parse(raw).attachments], ["bashrc"])
 
 
 class SendingTests(unittest.TestCase):
@@ -232,6 +285,34 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(oct(os.stat(passwords._file()).st_mode & 0o777), "0o600")
         passwords.delete(again.accounts[0].id)
         self.assertIsNone(passwords.lookup(again.accounts[0].id))
+
+    def test_damaged_settings_are_kept_not_overwritten(self):
+        path = Config().path
+        kept = path.with_name("config.damaged.json")
+        self.addCleanup(lambda: [p.unlink(missing_ok=True) for p in (path, kept)])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"accounts": [{"name": "Personal", "email": "me@gm')   # cut off
+        cfg = Config.load()
+        self.assertEqual(cfg.accounts, [])
+        self.assertIn("damaged", cfg.problem)
+        cfg.save()   # as closing the window does
+        self.assertIn("me@gm", kept.read_text())   # the old file is still there to mend
+        self.assertEqual(Config.load().problem, "")
+
+    def test_account_missing_its_address_does_not_stop_startup(self):
+        import json
+        path = Config().path
+        kept = path.with_name("config.damaged.json")
+        self.addCleanup(lambda: [p.unlink(missing_ok=True) for p in (path, kept)])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"accounts": [{"name": "Broken"}, "junk",
+                                                 {"name": "Good", "email": "me@gmail.com"}],
+                                    "settings": {"check_minutes": 5}}))
+        cfg = Config.load()
+        self.assertEqual([a.name for a in cfg.accounts], ["Good"])
+        self.assertEqual(cfg.settings.check_minutes, 5)
+        self.assertIn("2 accounts", cfg.problem)
+        self.assertTrue(kept.exists())
 
 
 if __name__ == "__main__":

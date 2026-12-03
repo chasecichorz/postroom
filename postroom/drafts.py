@@ -75,11 +75,19 @@ class DraftStore:
             self.db.execute('DELETE FROM attachments WHERE draft=?', (draft_id,))
         self._attachment_signatures.pop(draft_id, None)
 
+    #: Local sent copies are a safety net, not an archive (the Sent folder is that): the
+    #: newest ones are kept, for this long at most.
+    SENT_COPIES_KEPT = 200
+    SENT_COPIES_DAYS = 90
+
     def accepted(self, account: str, draft: Draft, raw: bytes, recipients: list[str], cursor=0):
         """Journal SMTP acceptance and the remaining draft in one transaction."""
         with self.lock, self.db:
             self.db.execute('INSERT INTO sent_copies(account, created, raw, recipients) VALUES (?, ?, ?, ?)',
                             (account, time.time(), raw, json.dumps(recipients)))
+            self.db.execute('DELETE FROM sent_copies WHERE created < ? OR id NOT IN '
+                            '(SELECT id FROM sent_copies ORDER BY id DESC LIMIT ?)',
+                            (time.time() - self.SENT_COPIES_DAYS * 86400, self.SENT_COPIES_KEPT))
             if draft.delivery_state == 'sent':
                 self.db.execute('DELETE FROM drafts WHERE id=?', (draft.id,))
                 self.db.execute('DELETE FROM attachments WHERE draft=?', (draft.id,))
@@ -87,6 +95,11 @@ class DraftStore:
                 self._save(account, draft, cursor)
         if draft.delivery_state == "sent":
             self._attachment_signatures.pop(draft.id, None)
+
+    def forget_account(self, account: str) -> None:
+        """A removed account's local sent copies go with it. Its unsent drafts stay."""
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM sent_copies WHERE account=?', (account,))
 
     def list_sent(self):
         with self.lock:
