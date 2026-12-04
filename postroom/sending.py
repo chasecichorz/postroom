@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import mimetypes
+import re
 import smtplib
 import ssl
 import uuid
@@ -64,6 +65,51 @@ def from_mailto(link: str) -> Draft | None:
     return Draft(to=", ".join(fields["to"]), cc=", ".join(fields["cc"]),
                  subject=" ".join(fields["subject"]).replace("\r", " ").replace("\n", " "),
                  body="\n".join(fields["body"]).replace("\r\n", "\n"))
+
+
+# File types Gmail refuses to send, even inside a zip file, because they can run
+# programs. Other mail services block many of the same ones.
+# https://support.google.com/mail/answer/6590
+BLOCKED_TYPES = frozenset(
+    ".ade .adp .apk .appx .appxbundle .bat .cab .chm .cmd .com .cpl .diagcab .diagcfg "
+    ".diagpack .dll .dmg .ex .ex_ .exe .hta .img .ins .iso .isp .jar .jnlp .js .jse .lib "
+    ".lnk .mde .msc .msi .msix .msixbundle .msp .mst .nsh .pif .ps1 .scr .sct .shb .sys "
+    ".vb .vbe .vbs .vhd .vxd .wsc .wsf .wsh .xll".split())
+
+
+def blocked_attachment_warning(filename: str) -> str | None:
+    """A warning to give when a file of a type mail servers usually refuse is attached."""
+    ext = "." + filename.rpartition(".")[2].lower() if "." in filename else ""
+    if ext in BLOCKED_TYPES:
+        return (f"Warning: {ext} files can run programs, so Gmail and many other mail "
+                "services refuse to send them, even inside a zip file. Share it with a "
+                "link instead, such as Google Drive or Dropbox.")
+    return None
+
+
+def _server_reason(e: smtplib.SMTPResponseException) -> str:
+    """The server's own explanation, on one line, without codes and links."""
+    text = e.smtp_error.decode("utf-8", "replace") if isinstance(e.smtp_error, bytes) else str(e.smtp_error)
+    lines = [re.sub(r"^\d\.\d+\.\d+\s*", "", ln.strip()) for ln in text.splitlines()]
+    reason = " ".join(ln for ln in lines if ln)
+    reason = re.split(r"\s(?:To review|To learn more|https?://)", reason)[0].strip()
+    return reason.rstrip(".") + "." if reason else ""
+
+
+def _refused_message(e: smtplib.SMTPResponseException, msg: EmailMessage) -> str:
+    text = f"The server refused the message (SMTP {e.smtp_code}). It was not accepted."
+    reason = _server_reason(e)
+    if reason:
+        text += " The server said: " + reason
+    if e.smtp_code in (552, 554) and "5.7.0" in str(e.smtp_error):
+        risky = [a.get_filename() for a in msg.iter_attachments()
+                 if blocked_attachment_warning(a.get_filename() or "")]
+        if risky:
+            text += (f" The attachment {risky[0]} is a type of file mail servers refuse to send. "
+                     "Remove it and share it with a link instead, such as Google Drive or Dropbox.")
+        elif any(True for _ in msg.iter_attachments()):
+            text += " An attachment was probably the cause. Try removing it and sending again."
+    return text
 
 
 def _addresses(value: str) -> list[tuple[str, str]]:
@@ -190,7 +236,7 @@ def send(account: Account, password: str, msg: EmailMessage,
     except smtplib.SMTPRecipientsRefused as e:
         raise SendError("No recipients accepted. The server refused: " + ", ".join(e.recipients)) from e
     except smtplib.SMTPResponseException as e:
-        raise SendError(f"The server refused the message (SMTP {e.smtp_code}). It was not accepted.") from e
+        raise SendError(_refused_message(e, msg)) from e
     except (smtplib.SMTPServerDisconnected, OSError) as e:
         if delivering:
             raise DeliveryUncertain("Delivery could not be confirmed. Check Sent and ask the recipients "

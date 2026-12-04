@@ -181,7 +181,8 @@ class ComposeWindow(Gtk.Window):
             ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
             self.attachments.append(Attachment(name, ctype, data))
             self._refresh_attachments()
-            self._say(f"Attached {name}")
+            warning = sending.blocked_attachment_warning(name)
+            self._say(f"Attached {name}. {warning}" if warning else f"Attached {name}", bool(warning))
         Gtk.FileDialog(title="Attach a File").open(self, None, done)
 
     def _att_key(self, _c, keyval, _code, state):
