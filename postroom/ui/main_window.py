@@ -11,8 +11,8 @@ from ..config import APP_NAME, Account, cache_dir
 from ..folder_tree import FolderNode
 from ..models import Folder, Message
 from ..session import AccountSession
-from .common import (TypeAhead, announce, focus_list, focus_within, label_menu_items, mods,
-                     select_and_focus, set_description, set_label)
+from .common import (TypeAhead, announce, close_on_alt_f4, focus_list, focus_within,
+                     label_menu_items, mods, select_and_focus, set_description, set_label)
 
 log = logging.getLogger(__name__)
 
@@ -313,6 +313,7 @@ class MainWindow(Gtk.ApplicationWindow):
             sc.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(trigger),
                                              Gtk.NamedAction.new(action)))
         self.add_controller(sc)
+        close_on_alt_f4(self)
 
         # GTK 4 stops at the last control instead of wrapping; wrap like QuickMail does.
         tab = Gtk.EventControllerKey()

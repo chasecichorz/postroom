@@ -76,6 +76,31 @@ def label_menu_items(widget: Gtk.Widget) -> None:
             _name_items(w)
 
 
+def close_on_alt_f4(win: Gtk.Window) -> None:
+    """Make Alt+F4 close `win` even while one of its menus or drop-down lists is open.
+
+    The window manager normally handles Alt+F4, but on X11 an open menu takes over the whole
+    keyboard, so the window manager never sees the key. GTK doesn't pass a menu's keys up to
+    the window either, so each menu listens for itself, from when focus first enters it.
+    """
+    def close_window(*_):
+        win.close()
+        return True
+
+    def focus_moved(*_):
+        w = win.get_focus()
+        while w is not None and w is not win:
+            if isinstance(w, Gtk.Popover) and not getattr(w, "_postroom_alt_f4", False):
+                w._postroom_alt_f4 = True
+                sc = Gtk.ShortcutController()
+                sc.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                sc.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Alt>F4"),
+                                                 Gtk.CallbackAction.new(close_window)))
+                w.add_controller(sc)
+            w = w.get_parent()
+    win.connect("notify::focus-widget", focus_moved)
+
+
 def standalone_window(win: Gtk.Window, parent: Gtk.Window) -> None:
     """Make `win` an ordinary window rather than a dialog over `parent`.
 
@@ -83,6 +108,7 @@ def standalone_window(win: Gtk.Window, parent: Gtk.Window) -> None:
     leave a floating window. An ordinary window tiles like any other, so Alt+Tab works.
     When it closes, the main window is brought back.
     """
+    close_on_alt_f4(win)
     win.connect("close-request", lambda *_: (parent.present() if parent.get_visible() else None, False)[1])
     parent_handler = parent.connect("destroy", lambda *_: win.destroy())
     win.connect("destroy", lambda *_: parent.disconnect(parent_handler))

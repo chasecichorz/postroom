@@ -157,6 +157,37 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.session.client.append.call_args[0][0], 'Sent')
         self.assertNotIn('no Sent folder', result.warning)
 
+    def test_quitting_does_not_wait_for_a_stuck_read(self):
+        import threading
+        import time
+        from postroom import session
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def sync_folder(path):
+            gate.wait(20)
+        self.session.submit(sync_folder, 'INBOX')
+        self.session.shutdown()
+        with patch.object(AccountSession, 'GOODBYE_TIME', 0.1), \
+             patch.object(session, '_sessions', {self.session}):
+            start = time.monotonic()
+            session.finish_all()
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_quitting_waits_for_a_change_in_progress(self):
+        import time
+        from postroom import session
+        done = []
+
+        def move(path, uids, dest):
+            time.sleep(0.5)
+            done.append('move')
+        self.session.submit(move, 'INBOX', [1], 'Trash')
+        self.session.shutdown()
+        with patch.object(session, '_sessions', {self.session}):
+            session.finish_all()
+        self.assertEqual(done, ['move'])
+
     def test_closing_keeps_queued_changes_and_drops_queued_reads(self):
         import threading
         gate, order = threading.Event(), []

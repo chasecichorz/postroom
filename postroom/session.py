@@ -8,6 +8,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import time
+import weakref
 from dataclasses import dataclass
 
 from gi.repository import GLib
@@ -39,12 +40,18 @@ def _on_main(fn, *args):
     GLib.idle_add(run)
 
 
+#: Every session made, so that quitting can wait for the ones with changes left to make.
+_sessions: "weakref.WeakSet[AccountSession]" = weakref.WeakSet()
+
+
 class AccountSession:
     #: Jobs that change something on the server. Once you have been told "Deleted", these
     #: are carried out even if you quit straight away; only jobs that merely read are dropped.
     WRITES = {"set_flag", "move", "delete_forever", "send"}
     #: How long queued changes may still start after closing, in seconds.
     CLOSING_TIME = 60
+    #: How long to wait for the server's goodbye after that. It is only a courtesy.
+    GOODBYE_TIME = 2
 
     def __init__(self, account: Account, store: Store, draft_store=None):
         self.account = account
@@ -56,6 +63,8 @@ class AccountSession:
         self.folders: list[Folder] = []
         self._jobs = []
         self._closing: float | None = None   # when shutdown() was called
+        self._bye = None
+        _sessions.add(self)
 
     def submit(self, fn, *args, on_done=None, on_error=None):
         write = getattr(fn, "__name__", "") in self.WRITES
@@ -83,7 +92,7 @@ class AccountSession:
         for future, write in self._jobs:
             if not write:
                 future.cancel()
-        self.pool.submit(bye)
+        self._bye = self.pool.submit(bye)
         self.pool.shutdown(wait=False, cancel_futures=False)
 
     # -- runs on the worker thread ----------------------------------------------------------
@@ -325,6 +334,17 @@ class AccountSession:
             except Exception:
                 log.exception("marking answered failed")
         return result
+
+
+def finish_all() -> None:
+    """Called once the window has closed: wait for changes still being made on the server,
+    but not for anything that is only reading. A slow or dead connection must not keep
+    Postroom running unseen."""
+    sessions = list(_sessions)
+    concurrent.futures.wait([f for s in sessions for f, write in s._jobs if write],
+                            timeout=AccountSession.CLOSING_TIME)
+    concurrent.futures.wait([s._bye for s in sessions if s._bye is not None],
+                            timeout=AccountSession.GOODBYE_TIME)
 
 
 def check_login(account: Account, password: str) -> None:
