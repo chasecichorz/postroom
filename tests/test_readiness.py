@@ -142,9 +142,28 @@ class SessionTests(unittest.TestCase):
         self.session.folders = []
         with patch('postroom.session.credentials.secret', return_value='fake'), \
              patch('postroom.sending.send', return_value=sending.SendResult(['ann@example.com'])):
-            result = self.session.send(sending.Draft(to='ann@example.com'))
-        self.assertIn('no Sent folder', result.warning)
+            draft = sending.Draft(to='ann@example.com')
+            result = self.session.send(draft)
+        self.assertEqual(result.warning, '')           # the mail itself was accepted
+        self.assertTrue(result.raw)
+        self.session.client.append.assert_not_called()  # Sent is filed afterwards, on its own
+        warning = self.session.file_sent_copy(draft, result.raw)
+        self.assertIn('no Sent folder', warning)
         self.assertEqual(self.repo.list(), [])
+
+    def test_a_silent_sent_folder_cannot_hold_up_the_send(self):
+        from postroom.models import Folder
+        self.account.imap_host = 'mail.example.com'
+        self.session.folders = [Folder(path='Sent', name='Sent', delimiter='/', special='sent')]
+        self.session.client.append.side_effect = OSError('timed out')
+        with patch('postroom.session.credentials.secret', return_value='fake'), \
+             patch('postroom.sending.send', return_value=sending.SendResult(['ann@example.com'])):
+            draft = sending.Draft(to='ann@example.com')
+            result = self.session.send(draft)
+        self.assertEqual(result.accepted, ['ann@example.com'])
+        self.session.client.append.assert_not_called()
+        warning = self.session.file_sent_copy(draft, result.raw)
+        self.assertIn('could not be confirmed', warning)
 
     def test_send_from_an_unopened_account_still_finds_sent(self):
         from postroom.models import Folder
@@ -153,9 +172,11 @@ class SessionTests(unittest.TestCase):
         self.store.save_folders(self.account.id, [Folder(path='Sent', name='Sent', delimiter='/', special='sent')])
         with patch('postroom.session.credentials.secret', return_value='fake'), \
              patch('postroom.sending.send', return_value=sending.SendResult(['ann@example.com'])):
-            result = self.session.send(sending.Draft(to='ann@example.com'))
+            draft = sending.Draft(to='ann@example.com')
+            result = self.session.send(draft)
+            warning = self.session.file_sent_copy(draft, result.raw)
         self.assertEqual(self.session.client.append.call_args[0][0], 'Sent')
-        self.assertNotIn('no Sent folder', result.warning)
+        self.assertNotIn('no Sent folder', warning)
 
     def test_closing_keeps_queued_changes_and_drops_queued_reads(self):
         import threading

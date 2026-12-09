@@ -27,6 +27,8 @@ class SendResult:
     accepted: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     warning: str = ""
+    # The message as it was sent, for the copy filed in Sent afterwards.
+    raw: bytes = b""
 
 
 @dataclass

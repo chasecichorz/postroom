@@ -1497,7 +1497,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def prepare_close(self):
         for composer in list(self.composers.values()):
-            if not composer.send_btn.get_sensitive():
+            if not composer.send_btn.get_sensitive() and not getattr(composer, "send_stalled", False):
                 composer.present()
                 composer._say("Wait for sending to finish before quitting Postroom.", True)
                 return False

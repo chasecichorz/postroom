@@ -42,7 +42,7 @@ def _on_main(fn, *args):
 class AccountSession:
     #: Jobs that change something on the server. Once you have been told "Deleted", these
     #: are carried out even if you quit straight away; only jobs that merely read are dropped.
-    WRITES = {"set_flag", "move", "delete_forever", "send"}
+    WRITES = {"set_flag", "move", "delete_forever", "send", "file_sent_copy"}
     #: How long queued changes may still start after closing, in seconds.
     CLOSING_TIME = 60
 
@@ -299,6 +299,18 @@ class AccountSession:
             except Exception:
                 log.exception("saving local sent copy failed")
                 result.warning = "Mail was accepted, but saving its local delivery record failed. Check Sent before retrying."
+        # The message has left. Filing its copy in Sent and marking the original
+        # as answered is a job of its own (file_sent_copy), so that a slow or
+        # silent mail server can never keep the message window waiting after
+        # the mail itself was accepted.
+        result.raw = raw
+        return result
+
+    def file_sent_copy(self, draft: sending.Draft, raw: bytes) -> str:
+        """After a message was accepted: its copy in Sent (Gmail files it by
+        itself) and the original marked as answered. Returns a warning to say,
+        or ""."""
+        warning = ""
         if not self.account.is_gmail:
             if not self.folders:
                 # This account hasn't been opened in the window yet, so its folders aren't
@@ -315,16 +327,16 @@ class AccountSession:
                     self._run(lambda c: c.append(sent.path, raw), retry=False)
                 except Exception:
                     log.exception("saving to Sent failed")
-                    result.warning += " Mail was accepted, but its Sent folder copy could not be confirmed."
+                    warning += " Mail was accepted, but its Sent folder copy could not be confirmed."
             else:
-                result.warning += " Mail was accepted, but this account has no Sent folder."
+                warning += " Mail was accepted, but this account has no Sent folder."
         if draft.reply_source and draft.reply_source[0] == self.account.id:
             _acct, folder, uid = draft.reply_source
             try:
                 self._run(lambda c: c.set_flags(folder, [uid], "\\Answered", True))
             except Exception:
                 log.exception("marking answered failed")
-        return result
+        return warning.strip()
 
 
 def check_login(account: Account, password: str) -> None:
