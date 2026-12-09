@@ -154,7 +154,10 @@ Postroom automatically saves unfinished messages on this computer after a short
 pause in editing. To resume one, use File, Saved Drafts. The saved copy includes
 attachments, From account, reply headers and the body cursor position. Ctrl+S
 saves immediately; Escape saves and closes. Closing the main window saves open
-composers; quitting waits for any send in progress. Discard explicitly removes a
+composers; quitting waits for any send in progress, for up to 3 minutes. If the
+mail server has not answered by then, the message window says so, keeps the message
+as a draft whose delivery is uncertain, and may be closed (and Postroom quit); check
+Sent before sending it again. Discard explicitly removes a
 draft after confirmation. Drafts currently stay local rather than synchronizing
 to your provider's Drafts folder.
 
@@ -166,7 +169,9 @@ before choosing Send Again. Postroom never retries SMTP delivery automatically.
 File, Local Sent Copies lets you read or save an .eml copy of messages accepted by
 the sending server, including attachments. The copy identifies the accepted
 recipients; acceptance does not guarantee final delivery to their inboxes. A
-failure to file the server's Sent copy is reported separately from delivery.
+failure to file the server's Sent copy is reported separately from delivery. The
+message window closes as soon as the mail is accepted; the copy in Sent is filed
+afterwards, so a slow Sent folder never keeps the window open.
 
 ## Search and older mail
 

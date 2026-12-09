@@ -22,6 +22,10 @@ class ComposeWindow(Gtk.Window):
         self.draft = draft
         self.sent = False
         self._discard_prompt = None
+        # A send that has had no answer for SEND_PATIENCE seconds: the window
+        # may then be closed and Postroom quit (see _send_stalled_now).
+        self.send_stalled = False
+        self._send_watch = 0
         self._retry_prompt = None
         self._autosave_source = 0
         self.draft_store = main.app.drafts
@@ -231,6 +235,8 @@ class ComposeWindow(Gtk.Window):
         return False
 
     def save_draft(self, quiet=False):
+        if self.send_stalled and not self.sent:
+            return True     # kept as an uncertain draft when the waiting stopped
         if self.sent or not self.send_btn.get_sensitive():
             return self.sent
         draft = self._capture()
@@ -294,9 +300,41 @@ class ComposeWindow(Gtk.Window):
         self.send_btn.set_sensitive(False)
         self.editor_grid.set_sensitive(False)
         self._say("Sending…")
+        self._send_session = sess
+        self.send_stalled = False
+        self._send_watch = GLib.timeout_add_seconds(self.SEND_PATIENCE, self._send_stalled_now)
         sess.submit(sess.send, draft, on_done=lambda result: self._sent(draft, result), on_error=self._failed)
 
+    #: Seconds without an answer from the mail server after which the window
+    #: stops waiting: it says so, and may be closed (Postroom may be quit).
+    SEND_PATIENCE = 180
+
+    def _stop_send_watch(self):
+        if self._send_watch:
+            GLib.source_remove(self._send_watch)
+            self._send_watch = 0
+
+    def _send_stalled_now(self):
+        self._send_watch = 0
+        if self.sent:
+            return False
+        self.draft.delivery_state = "uncertain"
+        try:
+            acct = self.accounts[self.from_dd.get_selected()]
+            self.draft_store.save(acct.id, self.draft, self.body.get_buffer().props.cursor_position)
+        except Exception:  # noqa: BLE001 - saying so matters more
+            pass
+        self.send_stalled = True
+        self._say("The mail server has not answered for 3 minutes. The message may or may not "
+                  "have been sent: check Sent, or ask the recipient, before sending it again. "
+                  "You can close this window and quit Postroom now; the message is kept as a draft.", True)
+        return False
+
     def _sent(self, draft, result):
+        self._stop_send_watch()
+        if self.send_stalled and not self.sent:
+            # The answer came after the window stopped waiting.
+            self.main.say("The message you were waiting for has been sent after all.", True)
         warning = result.warning if result else ""
         if result and result.refused:
             self.editor_grid.set_sensitive(True)
@@ -312,9 +350,21 @@ class ComposeWindow(Gtk.Window):
         self.main.message_sent(draft)
         if warning:
             self.main.say(warning, True)
+        # Its copy in Sent is filed afterwards, on its own (session.file_sent_copy):
+        # the window closes as soon as the mail itself is accepted.
+        sess = getattr(self, "_send_session", None)
+        if sess is not None and result is not None:
+            main = self.main
+            sess.submit(sess.file_sent_copy, draft, result.raw,
+                        on_done=lambda w: w and main.say(w, True),
+                        on_error=lambda _e: main.say("The message was sent, but its copy in Sent "
+                                                     "could not be confirmed.", True))
         self.destroy()
 
     def _failed(self, e):
+        self._stop_send_watch()
+        if self.sent:
+            return
         self.editor_grid.set_sensitive(True)
         self.send_btn.set_sensitive(True)
         if isinstance(e, sending.DeliveryUncertain) or self.draft.delivery_state == "uncertain":
@@ -350,7 +400,7 @@ class ComposeWindow(Gtk.Window):
         self._discard_prompt.connect("close-request", lambda *_: setattr(self, "_discard_prompt", None))
 
     def _on_close_request(self, *_):
-        if not self.send_btn.get_sensitive() and not self.sent:
+        if not self.send_btn.get_sensitive() and not self.sent and not self.send_stalled:
             self._say("Sending is still in progress. Wait for the result before closing.", True)
             return True
         return not self.save_draft(quiet=True)

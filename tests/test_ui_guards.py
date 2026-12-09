@@ -39,9 +39,43 @@ class MenuTests(unittest.TestCase):
 class ComposeTests(unittest.TestCase):
     def test_cannot_close_during_send(self):
         win = SimpleNamespace(send_btn=SimpleNamespace(get_sensitive=lambda: False),
-                              sent=False, _say=Mock())
+                              sent=False, send_stalled=False, _say=Mock())
         self.assertTrue(ComposeWindow._on_close_request(win))
         win._say.assert_called_once()
+
+    def test_can_close_once_the_send_stopped_waiting(self):
+        win = SimpleNamespace(send_btn=SimpleNamespace(get_sensitive=lambda: False),
+                              sent=False, send_stalled=True, _say=Mock(),
+                              save_draft=lambda quiet=False: True)
+        self.assertFalse(ComposeWindow._on_close_request(win))
+        win._say.assert_not_called()
+
+    def test_waiting_stops_and_says_so(self):
+        from postroom import sending
+        store = Mock()
+        win = SimpleNamespace(sent=False, send_stalled=False, _send_watch=7,
+                              draft=sending.Draft(to='ann@example.com'), draft_store=store,
+                              accounts=[SimpleNamespace(id='a')],
+                              from_dd=SimpleNamespace(get_selected=lambda: 0),
+                              body=SimpleNamespace(get_buffer=lambda: SimpleNamespace(
+                                  props=SimpleNamespace(cursor_position=0))),
+                              _say=Mock())
+        self.assertFalse(ComposeWindow._send_stalled_now(win))
+        self.assertTrue(win.send_stalled)
+        self.assertEqual(win.draft.delivery_state, 'uncertain')
+        store.save.assert_called_once()
+        self.assertIn('may or may not have been sent', win._say.call_args[0][0])
+
+    def test_the_window_closes_when_accepted_and_files_sent_afterwards(self):
+        from postroom import sending
+        sess, main = Mock(), Mock()
+        win = SimpleNamespace(sent=False, send_stalled=False, _send_watch=0, main=main,
+                              _send_session=sess, destroy=Mock(), _stop_send_watch=lambda: None)
+        result = sending.SendResult(['ann@example.com'], raw=b'msg')
+        ComposeWindow._sent(win, sending.Draft(to='ann@example.com'), result)
+        win.destroy.assert_called_once()
+        self.assertEqual(sess.submit.call_args[0][0], sess.file_sent_copy)
+        self.assertEqual(sess.submit.call_args[0][2], b'msg')
 
     def test_repeated_discard_reuses_prompt(self):
         prompt = Mock()
