@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 import gi
@@ -153,4 +154,15 @@ def main(argv=None) -> int:
     log_dir = cache_dir()
     logging.basicConfig(filename=log_dir / "postroom.log", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    return PostroomApp().run(argv)
+    status = PostroomApp().run(argv)
+    from .session import finish_all
+    finish_all()
+    # Python would now wait for every worker thread, however long a mail server takes to
+    # answer, leaving Postroom running with no window. Anything that matters is finished.
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(status)

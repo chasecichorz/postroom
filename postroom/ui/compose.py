@@ -10,7 +10,7 @@ from gi.repository import Gdk, GLib, Gtk
 from .. import mime, sending
 from ..config import Account
 from ..mime import Attachment
-from .common import announce, confirm, focus_within, mods, set_label
+from .common import announce, close_on_alt_f4, confirm, focus_within, mods, set_label
 from .completion import AddressCompleter
 
 
@@ -94,6 +94,7 @@ class ComposeWindow(Gtk.Window):
             sc.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(trig),
                                              Gtk.CallbackAction.new(lambda *_a, fn=fn: (fn(), True)[1])))
         self.add_controller(sc)
+        close_on_alt_f4(self)
         self.connect("close-request", self._on_close_request)
         self.connect("destroy", self._destroyed)
         self._refresh_attachments()
