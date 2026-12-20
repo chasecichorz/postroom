@@ -27,6 +27,7 @@ class ComposeWindow(Gtk.Window):
         self.send_stalled = False
         self._send_watch = 0
         self._retry_prompt = None
+        self._close_prompt = None
         self._autosave_source = 0
         self.draft_store = main.app.drafts
         self.attachments: list[Attachment] = list(draft.attachments)
@@ -402,6 +403,33 @@ class ComposeWindow(Gtk.Window):
 
     def _on_close_request(self, *_):
         if not self.send_btn.get_sensitive() and not self.sent and not self.send_stalled:
-            self._say("Sending is still in progress. Wait for the result before closing.", True)
+            # Never a dead end: Alt+F4 while sending asks, instead of only refusing,
+            # so the window can always be closed (an answer that never comes back
+            # from the worker would otherwise keep it open for good).
+            self._ask_close_while_sending()
             return True
         return not self.save_draft(quiet=True)
+
+    def _ask_close_while_sending(self):
+        if self._close_prompt is not None:
+            self._close_prompt.present()
+            return
+        self._close_prompt = confirm(
+            self, "Close while sending?",
+            "The message is still being sent. If you close now, it is kept as a draft, and it "
+            "may or may not arrive: check Sent before sending it again.",
+            "_Keep Waiting", "_Close Anyway", self._close_anyway)
+        self._close_prompt.connect("close-request", lambda *_: setattr(self, "_close_prompt", None))
+
+    def _close_anyway(self):
+        """Stop waiting for the send now, as if it had stalled, then close."""
+        if not self.sent and not self.send_stalled:
+            self._stop_send_watch()
+            self.draft.delivery_state = "uncertain"
+            try:
+                acct = self.accounts[self.from_dd.get_selected()]
+                self.draft_store.save(acct.id, self.draft, self.body.get_buffer().props.cursor_position)
+            except Exception:  # noqa: BLE001 - closing matters more; the sending marker is saved
+                pass
+            self.send_stalled = True
+        self.close()

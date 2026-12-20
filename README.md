@@ -157,7 +157,10 @@ saves immediately; Escape saves and closes. Closing the main window saves open
 composers; quitting waits for any send in progress, for up to 3 minutes. If the
 mail server has not answered by then, the message window says so, keeps the message
 as a draft whose delivery is uncertain, and may be closed (and Postroom quit); check
-Sent before sending it again. Discard explicitly removes a
+Sent before sending it again. Closing a message window while it is still sending
+(Alt+F4, or the window's close button) asks first: Keep Waiting, or Close Anyway,
+which keeps the message as a draft whose delivery is uncertain in the same way.
+Discard explicitly removes a
 draft after confirmation. Drafts currently stay local rather than synchronizing
 to your provider's Drafts folder.
 

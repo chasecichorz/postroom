@@ -37,11 +37,33 @@ class MenuTests(unittest.TestCase):
 
 
 class ComposeTests(unittest.TestCase):
-    def test_cannot_close_during_send(self):
+    def test_closing_during_send_asks_instead_of_refusing(self):
         win = SimpleNamespace(send_btn=SimpleNamespace(get_sensitive=lambda: False),
-                              sent=False, send_stalled=False, _say=Mock())
+                              sent=False, send_stalled=False, _say=Mock(),
+                              _ask_close_while_sending=Mock())
         self.assertTrue(ComposeWindow._on_close_request(win))
-        win._say.assert_called_once()
+        win._ask_close_while_sending.assert_called_once()
+
+    def test_close_anyway_stops_waiting_keeps_the_draft_and_closes(self):
+        from postroom import sending
+        store = Mock()
+        win = SimpleNamespace(sent=False, send_stalled=False, _send_watch=0,
+                              draft=sending.Draft(to='ann@example.com'), draft_store=store,
+                              accounts=[SimpleNamespace(id='a1')],
+                              from_dd=SimpleNamespace(get_selected=lambda: 0),
+                              body=SimpleNamespace(get_buffer=lambda: SimpleNamespace(
+                                  props=SimpleNamespace(cursor_position=0))),
+                              close=Mock())
+        win._stop_send_watch = lambda: ComposeWindow._stop_send_watch(win)
+        ComposeWindow._close_anyway(win)
+        self.assertTrue(win.send_stalled)
+        self.assertEqual(win.draft.delivery_state, 'uncertain')
+        store.save.assert_called_once()
+        win.close.assert_called_once()
+        # Now the window's own close check lets it go.
+        win.send_btn = SimpleNamespace(get_sensitive=lambda: False)
+        win.save_draft = lambda quiet=False: True
+        self.assertFalse(ComposeWindow._on_close_request(win))
 
     def test_can_close_once_the_send_stopped_waiting(self):
         win = SimpleNamespace(send_btn=SimpleNamespace(get_sensitive=lambda: False),
