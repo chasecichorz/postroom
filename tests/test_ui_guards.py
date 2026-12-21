@@ -1,6 +1,7 @@
 """Keyboard and draft guards that do not need a display or real account."""
 import unittest
 from types import SimpleNamespace
+import unittest.mock
 from unittest.mock import Mock
 
 import gi
@@ -34,6 +35,31 @@ class MenuTests(unittest.TestCase):
                               _last_focus=previous)
         MainWindow._track_focus(win)
         self.assertIs(win._last_focus, previous)
+
+
+class MainCloseTests(unittest.TestCase):
+    def _window(self, ready=True):
+        app = Mock()
+        session = Mock()
+        win = SimpleNamespace(prepare_close=lambda: ready, _clear_browser_pages=Mock(),
+                              get_default_size=lambda: (800, 600),
+                              cfg=SimpleNamespace(settings=SimpleNamespace(), save=Mock()),
+                              sessions={"a": session}, get_application=lambda: app)
+        return win, app, session
+
+    def test_closing_the_main_window_ends_postroom(self):
+        win, app, session = self._window()
+        with unittest.mock.patch("postroom.ui.main_window.GLib.idle_add",
+                                 side_effect=lambda fn: fn()):
+            self.assertFalse(MainWindow._on_close(win))
+        session.shutdown.assert_called_once()
+        app.quit.assert_called_once()
+
+    def test_a_refused_close_does_not_end_postroom(self):
+        win, app, session = self._window(ready=False)
+        self.assertTrue(MainWindow._on_close(win))
+        session.shutdown.assert_not_called()
+        app.quit.assert_not_called()
 
 
 class ComposeTests(unittest.TestCase):

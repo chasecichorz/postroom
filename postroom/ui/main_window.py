@@ -1518,4 +1518,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cfg.save()
         for s in self.sessions.values():
             s.shutdown()
+        # Closing the main window ends Postroom, whatever else is still open:
+        # a window left over (a finished dialog, say) kept GTK, and so Postroom,
+        # running with nothing to see (December 21, 2026).
+        app = self.get_application()
+        if app is not None:
+            GLib.idle_add(lambda: app.quit() and False)
         return False
