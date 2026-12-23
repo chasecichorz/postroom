@@ -136,6 +136,10 @@ def _quote(pm: ParsedMessage) -> str:
 def reply(account: Account, pm: ParsedMessage, reply_all: bool, source: tuple | None = None) -> Draft:
     me = account.email.lower()
     to = _addresses(pm.reply_to or pm.from_)
+    if not to or all(a.lower() == me for _, a in to):
+        # Replying to a message you sent yourself (in Sent, say): it goes to the
+        # people you wrote to, not back to you.
+        to = [(n, a) for n, a in _addresses(pm.to) if a.lower() != me] or to
     cc: list[tuple[str, str]] = []
     if reply_all:
         seen = {a.lower() for _, a in to} | {me}
@@ -143,8 +147,6 @@ def reply(account: Account, pm: ParsedMessage, reply_all: bool, source: tuple | 
             if a.lower() not in seen:
                 seen.add(a.lower())
                 cc.append((n, a))
-        if not to:  # replying to your own sent message
-            to, cc = cc, []
     refs = " ".join(x for x in (pm.references, pm.message_id) if x)
     return Draft(to=_fmt(to), cc=_fmt(cc), subject=_prefixed("Re:", pm.subject), body=_quote(pm),
                  in_reply_to=pm.message_id, references=refs, reply_source=source)
