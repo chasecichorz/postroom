@@ -159,11 +159,23 @@ def html_to_text(html: str) -> tuple[str, list[Link]]:
 
 
 def _content(part) -> str:
+    """A part's text, always as a str. get_content() gives bytes for a part
+    that is not text (a mail sent as application/octet-stream, for
+    example) and a message for message/rfc822; both used to crash
+    opening the mail (December 23, 2026)."""
     try:
-        return part.get_content()
-    except (LookupError, ValueError, AssertionError):
-        payload = part.get_payload(decode=True) or b""
-        return payload.decode("utf-8", "replace")
+        content = part.get_content()
+    except (LookupError, ValueError, AssertionError, KeyError):
+        content = part.get_payload(decode=True) or b""
+    if isinstance(content, bytes):
+        charset = part.get_content_charset() or "utf-8"
+        try:
+            return content.decode(charset, "replace")
+        except LookupError:
+            return content.decode("utf-8", "replace")
+    if not isinstance(content, str):
+        return str(content)
+    return content
 
 
 def _links_in_text(text: str) -> list[Link]:
