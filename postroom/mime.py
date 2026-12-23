@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import email
+import email.header
 import html as html_lib
+import mimetypes
 import re
 from dataclasses import dataclass, field
 from email import policy
@@ -202,26 +204,120 @@ def safe_filename(name: str | None, fallback: str = "attachment") -> str:
     return name or fallback
 
 
+def _looks_like_text(data: bytes) -> bool:
+    """Whether a part sent as "some file" (application/octet-stream) is really text."""
+    if b"\x00" in data:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _is_file(part, top: bool) -> bool:
+    """Whether a part is a file to offer in Attachments rather than text to read.
+    Besides parts that say so, a picture or other file sent without a name is one
+    too (a PDF from a scanner, say): it used to be left out, or shown as a screen
+    of nonsense characters when it was the whole message."""
+    disp = part.get_content_disposition()
+    filename = part.get_filename()
+    maintype = part.get_content_maintype()
+    if disp == "attachment" or (filename and disp != "inline") or \
+            (filename and maintype not in ("text", "image")):
+        return True
+    if maintype == "image":
+        # A picture with a Content-ID belongs to the HTML (see _inline_images).
+        return not part.get("Content-ID")
+    if maintype in ("text", "multipart", "message"):
+        return False
+    if top and part.get_content_type() == "application/octet-stream":
+        return not _looks_like_text(part.get_payload(decode=True) or b"")
+    return True
+
+
+def _file_name(part) -> str:
+    fallback = "attachment" + (mimetypes.guess_extension(part.get_content_type()) or "")
+    return safe_filename(part.get_filename(), fallback)
+
+
+def _attached_messages(msg: EmailMessage):
+    """Messages sent inside this one (message/rfc822): a mail forwarded as an
+    attachment, or the returned message in a bounce. Not the ones inside those:
+    they are read out with the message they came in."""
+    if msg.get_content_type() == "message/rfc822":   # the whole mail is one message
+        inner = msg.get_payload()
+        inner = inner[0] if isinstance(inner, list) and inner else inner
+        if isinstance(inner, EmailMessage):
+            yield msg, inner
+        return
+    for part in (msg.iter_parts() if msg.is_multipart() else ()):
+        if part.get_content_type() == "message/rfc822":
+            inner = part.get_payload()
+            inner = inner[0] if isinstance(inner, list) and inner else inner
+            if isinstance(inner, EmailMessage):
+                yield part, inner
+        elif part.get_content_maintype() == "multipart":
+            yield from _attached_messages(part)
+
+
 def _attachments(msg: EmailMessage) -> list[Attachment]:
     out = []
+    for part, inner in _attached_messages(msg):
+        name = header_text(inner, "Subject") or "attached message"
+        name = safe_filename(part.get_filename() or name, "attached message")
+        if not name.lower().endswith(".eml"):
+            name += ".eml"
+        try:
+            data = inner.as_bytes()
+        except Exception:  # noqa: BLE001 - a broken inner message is still offered
+            data = part.get_payload(decode=False) if isinstance(part.get_payload(), str) else b""
+            data = data.encode("utf-8", "surrogateescape") if isinstance(data, str) else data
+        out.append(Attachment(name, "message/rfc822", data))
     for part in msg.walk():
         if part.is_multipart():
             continue
-        disp = part.get_content_disposition()
-        filename = part.get_filename()
-        if disp == "attachment" or (filename and disp != "inline") or \
-                (filename and part.get_content_maintype() not in ("text", "image")):
+        if _is_file(part, part is msg):
             data = part.get_payload(decode=True) or b""
-            out.append(Attachment(safe_filename(filename), part.get_content_type(), data))
-        elif part.get_content_type() == "message/rfc822":
-            out.append(Attachment(safe_filename(filename, "attached message") + ".eml",
-                                  "message/rfc822", part.as_bytes()))
+            out.append(Attachment(_file_name(part), part.get_content_type(), data))
     return out
 
 
-def parse(raw: bytes, prefer_html: bool = False) -> ParsedMessage:
+def header_text(msg, name: str) -> str:
+    """A header as one line of text. Python's own reader fails on some broken
+    headers (an address list such as "a, :=?utf-8?b?x()" raises IndexError),
+    and that stopped the message from opening at all: such a header is read the
+    simple way instead."""
+    try:
+        text = str(msg.get(name, "") or "")
+    except Exception:  # noqa: BLE001 - hostile or broken header
+        raw = next((v for k, v in msg.raw_items() if k.lower() == name.lower()), "")
+        try:
+            text = str(email.header.make_header(email.header.decode_header(str(raw))))
+        except Exception:  # noqa: BLE001
+            text = str(raw)
+    # Bytes that aren't UTF-8 come through as surrogates, which GTK refuses to show.
+    text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return " ".join(text.split())
+
+
+def _mixed_text_parts(msg: EmailMessage, plain) -> list:
+    """A message can come as text, a picture, then more text (Apple Mail does this).
+    All the text parts at the top are read, in order, not only the first."""
+    if msg.get_content_type() != "multipart/mixed":
+        return [plain]
+    parts = [p for p in msg.iter_parts()
+             if p.get_content_type() == "text/plain" and not _is_file(p, False)]
+    return parts if plain in parts else [plain]
+
+
+#: How deep messages inside messages are read out. Deeper ones are still attachments.
+_NESTED_DEPTH = 3
+
+
+def parse(raw: bytes, prefer_html: bool = False, _depth: int = 0) -> ParsedMessage:
     msg = email.message_from_bytes(raw, policy=policy.default)
-    h = lambda k: " ".join(str(msg.get(k, "") or "").split())  # noqa: E731
+    h = lambda k: header_text(msg, k)  # noqa: E731
     pm = ParsedMessage(subject=h("Subject"), from_=h("From"), to=h("To"), cc=h("Cc"),
                        reply_to=h("Reply-To"), date=h("Date"), message_id=h("Message-ID"),
                        references=h("References"))
@@ -234,12 +330,24 @@ def parse(raw: bytes, prefer_html: bool = False) -> ParsedMessage:
     if html is not None and (prefer_html or plain is None):
         pm.text, pm.links = html_to_text(_content(html))
     elif plain is not None:
-        pm.text = _content(plain).replace("\r\n", "\n").strip()
+        pm.text = "\n\n".join(t for t in (_content(p).replace("\r\n", "\n").strip()
+                                           for p in _mixed_text_parts(msg, plain)) if t)
         pm.links = _links_in_text(pm.text)
         if html is not None and not pm.links:
             pm.links = html_to_text(_content(html))[1]
-    elif not msg.is_multipart():
+    elif not msg.is_multipart() and (msg.get_content_maintype() == "text" or not _is_file(msg, True)):
         pm.text = _content(msg).strip()
+    if _depth < _NESTED_DEPTH:
+        for _part, inner in _attached_messages(msg):
+            try:
+                sub = parse(inner.as_bytes(), prefer_html, _depth + 1)
+            except Exception:  # noqa: BLE001 - it is still offered as an attachment
+                continue
+            lines = ["---------- Attached message ----------"]
+            lines += [f"{k}: {v}" for k, v in (("From", sub.from_), ("Date", sub.date),
+                                               ("Subject", sub.subject), ("To", sub.to)) if v]
+            pm.text = "\n\n".join(t for t in (pm.text, "\n".join(lines) + "\n\n" + sub.text) if t)
+            pm.links += [link for link in sub.links if link.url not in {x.url for x in pm.links}]
     pm.attachments = _attachments(msg)
     return pm
 

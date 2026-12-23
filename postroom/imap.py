@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import email
 import imaplib
+import logging
 import re
 import socket
 import ssl
@@ -12,7 +13,10 @@ from email.utils import getaddresses, parsedate_to_datetime
 
 from . import utf7
 from .config import Account
+from .mime import header_text
 from .models import Folder, Message
+
+log = logging.getLogger(__name__)
 
 HEADER_FIELDS = ("FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE")
 
@@ -133,18 +137,12 @@ def parse_header_block(account_id: str, folder: str, meta: bytes, header: bytes)
     m = _UID_RE.search(meta)
     if not m:
         return None
-    try:
-        h = email.message_from_bytes(header or b"", policy=policy.default)
-        get = lambda k: str(h.get(k, "") or "")  # noqa: E731
-        subject, frm, to, cc = get("Subject"), get("From"), get("To"), get("Cc")
-        date_hdr, ctype = get("Date"), get("Content-Type").lower()
-        msgid, irt, refs = get("Message-ID"), get("In-Reply-To"), get("References")
-    except Exception:  # noqa: BLE001 - fall back to the lenient parser
-        h = email.message_from_bytes(header or b"")
-        get = lambda k: str(email.header.make_header(email.header.decode_header(h.get(k, "") or "")))  # noqa: E731
-        subject, frm, to, cc = get("Subject"), get("From"), get("To"), get("Cc")
-        date_hdr, ctype = get("Date"), get("Content-Type").lower()
-        msgid, irt, refs = get("Message-ID"), get("In-Reply-To"), get("References")
+    # Header by header, each with its own fallback (see mime.header_text): one broken
+    # header in one message used to stop the whole folder from updating.
+    h = email.message_from_bytes(header or b"", policy=policy.default)
+    subject, frm, to, cc = (header_text(h, k) for k in ("Subject", "From", "To", "Cc"))
+    date_hdr, ctype = header_text(h, "Date"), header_text(h, "Content-Type").lower()
+    msgid, irt, refs = (header_text(h, k) for k in ("Message-ID", "In-Reply-To", "References"))
     senders = _addr_list(frm)
     from_name, from_addr = senders[0] if senders else ("", frm)
     ts = 0.0
@@ -293,7 +291,14 @@ class ImapClient:
         for meta, lit in iter_fetch(data):
             if lit is None:
                 continue
-            msg = parse_header_block(self.account.id, folder, meta, lit)
+            try:
+                msg = parse_header_block(self.account.id, folder, meta, lit)
+            except Exception:  # noqa: BLE001 - one bad message must not hide the folder
+                log.exception("reading the headers of a message in %s failed", folder)
+                uid = _UID_RE.search(meta)
+                msg = Message(account_id=self.account.id, folder=folder, uid=int(uid.group(1)),
+                              subject="(Postroom couldn't read this message's headers)",
+                              flags=_flags(meta) or set()) if uid else None
             if msg:
                 out.append(msg)
         return out
