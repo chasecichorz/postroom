@@ -5,7 +5,7 @@ from gi.repository import Gdk, GLib, Gtk
 
 from ..folder_tree import FolderNode
 from ..models import Folder
-from .common import announce, focus_within, mods, set_label, standalone_window
+from .common import announce, dismissed, dropdown, focus_within, mods, set_label, standalone_window
 
 
 class _Picker(Gtk.Window):
@@ -104,16 +104,17 @@ class LinkPicker(_Picker):
         super().__init__(parent, "Links in This Message", "_Find link", entries, self._open)
 
     def _open(self, url: str):
-        launcher = Gtk.UriLauncher(uri=url)
-        launcher.launch(self.parent_win, None, lambda l, r: _finish(l, r))
-        announce(self.parent_win, "Opening link in your browser")
+        parent = self.parent_win
 
-
-def _finish(launcher, res):
-    try:
-        launcher.launch_finish(res)
-    except GLib.Error:
-        pass
+        def finished(launcher, res):
+            try:
+                launcher.launch_finish(res)
+            except GLib.Error as e:
+                if not dismissed(e):   # it used to fail without a word
+                    text = f"The link couldn't be opened: {e.message}"
+                    getattr(parent, "say", lambda t, _i: announce(parent, t, True))(text, True)
+        Gtk.UriLauncher(uri=url).launch(parent, None, finished)
+        announce(parent, "Opening link in your browser")
 
 
 def _short(url: str) -> str:
@@ -122,6 +123,7 @@ def _short(url: str) -> str:
 
 
 SHORTCUTS = """Main window
+F1: this list of keys.  Escape closes it
 F6 / Shift+F6: next / previous pane (accounts, folders, messages, reading pane)
 Ctrl+1: account list.  Ctrl+2: folder tree.  Ctrl+3: message list.  Ctrl+9: status bar
 Alt+I: go to the Inbox
@@ -183,8 +185,8 @@ class SearchWindow(Gtk.Window):
                         margin_bottom=12, margin_start=12, margin_end=12)
         self.set_child(grid)
         self.text = Gtk.Entry(hexpand=True)
-        self.field = Gtk.DropDown.new_from_strings(['All headers and body', 'Sender', 'Recipient', 'Subject', 'Body'])
-        self.scope = Gtk.DropDown.new_from_strings(['Server: all mail in this folder', 'Downloaded mail on this computer'])
+        self.field = dropdown(['All headers and body', 'Sender', 'Recipient', 'Subject', 'Body'])
+        self.scope = dropdown(['Server: all mail in this folder', 'Downloaded mail on this computer'])
         self.since = Gtk.Entry(placeholder_text='YYYY-MM-DD')
         self.before = Gtk.Entry(placeholder_text='YYYY-MM-DD')
         for i, (label, widget) in enumerate((('Search _text', self.text), ('_Look in', self.field),

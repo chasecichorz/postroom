@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import mimetypes
-import os
 from dataclasses import replace
 
 from gi.repository import Gdk, GLib, Gtk
@@ -10,7 +9,7 @@ from gi.repository import Gdk, GLib, Gtk
 from .. import mime, sending
 from ..config import Account
 from ..mime import Attachment
-from .common import announce, close_on_alt_f4, confirm, focus_within, mods, set_label
+from .common import announce, close_on_alt_f4, confirm, dismissed, dropdown, focus_within, mods, set_label
 from .completion import AddressCompleter
 
 
@@ -36,7 +35,7 @@ class ComposeWindow(Gtk.Window):
                         margin_start=12, margin_end=12)
         self.set_child(grid)
         self.editor_grid = grid
-        self.from_dd = Gtk.DropDown.new_from_strings([f"{a.name} <{a.email}>" for a in self.accounts])
+        self.from_dd = dropdown([f"{a.name} <{a.email}>" for a in self.accounts])
         idx = next((i for i, a in enumerate(self.accounts) if account and a.id == account.id), 0)
         self.from_dd.set_selected(idx)
         self._row(grid, 0, "Fro_m", self.from_dd)
@@ -175,15 +174,16 @@ class ComposeWindow(Gtk.Window):
         def done(d, res):
             try:
                 f = d.open_finish(res)
-            except GLib.Error:
+            except GLib.Error as e:
+                if not dismissed(e):
+                    self._say(f"Couldn't attach the file: {e.message}", True)
                 return
-            path = f.get_path()
+            # Through GIO: a file from the file box need not have a plain local path.
             try:
-                with open(path, "rb") as fh:
-                    data = fh.read()
-            except OSError as e:
-                return self._say(f"Couldn't read the file: {e}", True)
-            name = os.path.basename(path)
+                _ok, data, _etag = f.load_contents(None)
+            except GLib.Error as e:
+                return self._say(f"Couldn't read the file: {e.message}", True)
+            name = f.get_basename() or "attachment"
             ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
             self.attachments.append(Attachment(name, ctype, data))
             self._refresh_attachments()

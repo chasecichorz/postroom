@@ -10,7 +10,7 @@ from .. import autoconfig, credentials, oauth2, passwords
 from ..config import Account
 from ..imap import ImapError
 from ..session import check_login
-from .common import announce, set_description, set_label, standalone_window
+from .common import announce, dropdown, set_description, set_label, standalone_window
 
 GMAIL_HELP = ("For Gmail, use an app password, not your normal password. Create one at "
               "myaccount.google.com/apppasswords. Two-step verification has to be turned on. "
@@ -54,7 +54,7 @@ class AccountDialog(Gtk.Window):
         grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=16, margin_bottom=16,
                         margin_start=16, margin_end=16)
         self.set_child(grid)
-        self.account_type = Gtk.DropDown.new_from_strings([label for _, label, _ in ACCOUNT_TYPES])
+        self.account_type = dropdown([label for _, label, _ in ACCOUNT_TYPES])
         selected_type = account.account_type if account else "auto"
         self.account_type.set_selected(next((i for i, (key, _, _) in enumerate(ACCOUNT_TYPES) if key == selected_type), 0))
         self._selected_type = ACCOUNT_TYPES[self.account_type.get_selected()][0]

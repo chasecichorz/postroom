@@ -41,6 +41,39 @@ def set_description(widget: Gtk.Widget, text: str) -> None:
     widget.update_property([Gtk.AccessibleProperty.DESCRIPTION], [text])
 
 
+def dismissed(error) -> bool:
+    """Whether a file box or app chooser failed only because you closed it."""
+    return (error.domain == "gtk-dialog-error-quark" and
+            error.code in (Gtk.DialogError.DISMISSED, Gtk.DialogError.CANCELLED))
+
+
+def dropdown(strings: list[str]) -> Gtk.DropDown:
+    """A drop-down list whose choices the screen reader can read. With GTK's own
+    choices the open list gave each one no name ("list item", and nothing else), and
+    the closed button did not say what was chosen: here each choice is named, and the
+    button's description is the choice."""
+    dd = Gtk.DropDown.new_from_strings(strings)
+
+    def setup(_f, li):
+        li.set_child(Gtk.Label(xalign=0))
+
+    def bind(_f, li):
+        text = li.get_item().get_string()
+        li.get_child().set_text(text)
+        li.set_accessible_label(text)
+    factory = Gtk.SignalListItemFactory()
+    factory.connect("setup", setup)
+    factory.connect("bind", bind)
+    dd.set_factory(factory)
+
+    def show_choice(*_):
+        item = dd.get_selected_item()
+        set_description(dd, item.get_string() if item is not None else "")
+    dd.connect("notify::selected", show_choice)
+    show_choice()
+    return dd
+
+
 def _walk(widget: Gtk.Widget):
     stack = [widget]
     while stack:
