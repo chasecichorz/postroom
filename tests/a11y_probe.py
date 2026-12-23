@@ -4,6 +4,7 @@ Run with no screen of its own:
     xvfb-run -a dbus-run-session -- python3 -m tests.a11y_probe
 """
 import os
+import re
 import subprocess
 import sys
 import time
@@ -116,6 +117,18 @@ def main():
     print("\n".join(log))
     if out.strip():
         print("app output:", out.strip())
+    # Anything the keyboard reaches must have a name. GTK's own drop-down choices had
+    # none: the screen reader said only "list item".
+    unnamed = [line for line in log if "focus →" in line and
+               re.search(r"→ [a-z ]+:\s*(\[|$)", line.strip())]
+    for line in unnamed:
+        print("FAIL nothing to read:", line.strip())
+    chosen = [line for line in log if "toggle button: Account type" in line]
+    if not chosen or not all(" — " in line for line in chosen):
+        print("FAIL the account type button doesn't say what is chosen:", chosen)
+        unnamed.append("account type")
+    if unnamed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

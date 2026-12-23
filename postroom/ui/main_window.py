@@ -11,7 +11,7 @@ from ..config import APP_NAME, Account, cache_dir
 from ..folder_tree import FolderNode
 from ..models import Folder, Message
 from ..session import AccountSession
-from .common import (TypeAhead, announce, close_on_alt_f4, focus_list, focus_within,
+from .common import (TypeAhead, announce, close_on_alt_f4, dismissed, focus_list, focus_within,
                      label_menu_items, mods, select_and_focus, set_description, set_label)
 
 log = logging.getLogger(__name__)
@@ -851,14 +851,18 @@ class MainWindow(Gtk.ApplicationWindow):
         def done(d, res):
             try:
                 f = d.save_finish(res)
-            except GLib.Error:
+            except GLib.Error as e:
+                if not dismissed(e):
+                    self.say(f"{att.filename} couldn't be saved: {e.message}", True)
                 return
+            # Through GIO, not open(): a folder from the file box need not be a plain
+            # local path (a portal or a network folder), and that used to fail in silence.
             try:
-                with open(f.get_path(), "wb") as out:
-                    out.write(att.data)
-                self.say(f"Saved {att.filename}")
-            except OSError as e:
-                self._error(e)
+                f.replace_contents(att.data, None, False, Gio.FileCreateFlags.REPLACE_DESTINATION, None)
+            except GLib.Error as e:
+                self.say(f"{att.filename} couldn't be saved: {e.message}", True)
+                return
+            self.say(f"Saved {att.filename}")
         dialog.save(self, None, done)
 
     # ===== focus ============================================================================
