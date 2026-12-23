@@ -201,6 +201,10 @@ def build(account: Account, draft: Draft) -> EmailMessage:
     return msg
 
 
+_UNCERTAIN = ("Delivery could not be confirmed. Check Sent and ask the recipients before "
+              "retrying; sending again could create duplicates.")
+
+
 def send(account: Account, password: str, msg: EmailMessage,
          to_addrs: list[str] | None = None) -> SendResult:
     """Send `msg`. `password` is the app password, or the access token for a browser
@@ -241,13 +245,25 @@ def send(account: Account, password: str, msg: EmailMessage,
         raise SendError("No recipients accepted. The server refused: " + ", ".join(e.recipients)) from e
     except smtplib.SMTPResponseException as e:
         raise SendError(_refused_message(e, msg)) from e
-    except (smtplib.SMTPServerDisconnected, OSError) as e:
+    except smtplib.SMTPNotSupportedError as e:
+        # Raised before anything is sent (no STARTTLS, no SMTPUTF8): never delivered.
+        raise SendError(f"The sending server {account.smtp_host} said no: {e} The message was not sent.") from e
+    except smtplib.SMTPServerDisconnected as e:
         if delivering:
-            raise DeliveryUncertain("Delivery could not be confirmed. Check Sent and ask the recipients "
-                                    "before retrying; sending again could create duplicates.") from e
-        raise SendError("Could not connect or sign in to the sending server. Try again later.") from e
+            raise DeliveryUncertain(_UNCERTAIN) from e
+        raise SendError(f"The sending server {account.smtp_host} closed the connection. "
+                        "Try again in a moment.") from e
     except smtplib.SMTPException as e:
+        # Before OSError: every smtplib error is an OSError too, so "No suitable
+        # authentication method" used to be reported as "Try again later".
+        if delivering:
+            raise DeliveryUncertain(_UNCERTAIN) from e
         raise SendError(f"Sending failed: {e}") from e
+    except OSError as e:
+        if delivering:
+            raise DeliveryUncertain(_UNCERTAIN) from e
+        from .imap import network_problem
+        raise SendError(network_problem(account.smtp_host, e) + " The message was not sent.") from e
     finally:
         if server is not None:
             # A failed QUIT after SMTP acceptance must never turn success into a retry.

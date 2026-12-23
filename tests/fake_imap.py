@@ -90,6 +90,9 @@ class FakeClient:
     def close(self):
         pass
 
+    def check_alive(self):
+        pass
+
     def list_folders(self):
         return list(FOLDERS)
 

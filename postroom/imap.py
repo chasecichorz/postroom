@@ -46,6 +46,24 @@ class ImapError(Exception):
     pass
 
 
+def network_problem(host: str, e: BaseException) -> str:
+    """Say in plain words why a mail server could not be reached or stopped answering."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        reason = getattr(e, "verify_message", "") or str(e)
+        return (f"The security certificate of {host} could not be checked ({reason}), so "
+                "Postroom did not connect. Check the server name in Edit Account.")
+    if isinstance(e, socket.gaierror):
+        return f"Postroom can't find {host}. Check that this computer is online."
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return f"{host} didn't answer in time. Postroom will try again."
+    if isinstance(e, ConnectionRefusedError):
+        return (f"{host} refused the connection. Check the server name and port in "
+                "Edit Account.")
+    if isinstance(e, (ConnectionError, EOFError, imaplib.IMAP4.abort)):
+        return f"The connection to {host} was lost. Postroom will try again."
+    return f"Could not reach {host}: {e}"
+
+
 class MessageGone(ImapError):
     """The message was moved or deleted on the server (for example Gmail emptying Spam)."""
 
@@ -177,6 +195,7 @@ class ImapClient:
         self.conn: imaplib.IMAP4_SSL | None = None
         self.caps: set[str] = set()
         self.selected: str | None = None
+        self.last_used = 0.0
 
     # -- connection -------------------------------------------------------------------------
     def connect(self) -> None:
@@ -197,7 +216,7 @@ class ImapClient:
                 conn = imaplib.IMAP4_SSL(self.account.imap_host, self.account.imap_port,
                                          ssl_context=ctx, timeout=30)
         except (OSError, ssl.SSLError, imaplib.IMAP4.error) as e:
-            raise ImapError(f"Could not reach {self.account.imap_host}: {e}") from e
+            raise ImapError(network_problem(self.account.imap_host, e)) from e
         try:
             from .credentials import CredentialError
             try:
@@ -236,7 +255,23 @@ class ImapClient:
     def _c(self) -> imaplib.IMAP4_SSL:
         if self.conn is None:
             self.connect()
+        self.last_used = time.monotonic()
         return self.conn
+
+    #: A connection unused for this long is checked before something is changed on the
+    #: server: servers and home routers drop quiet connections without a word.
+    QUIET_TIME = 30
+
+    def check_alive(self) -> None:
+        """Make sure the connection still works, reconnecting if it was dropped. Used
+        before a change (move, delete) that can't simply be tried twice."""
+        if self.conn is None or time.monotonic() - self.last_used < self.QUIET_TIME:
+            return
+        try:
+            self.conn.noop()
+            self.last_used = time.monotonic()
+        except NETWORK_ERRORS:
+            self.close()
 
     @staticmethod
     def _ok(res, what: str):

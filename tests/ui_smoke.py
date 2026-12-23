@@ -459,6 +459,36 @@ def history_finished(win):
     check("history command finishes and explains end", not win._loading_more and "No older messages remain" in win.status.get_text())
 
 
+@step(300)
+def broken_view_start(win):
+    # Today's crash (December 23, 2026): showing a message raised, and the reading pane
+    # said "Loading message…" for good. Make showing fail the same way.
+    from postroom import mime
+    real = mime.parse
+    win._real_parse = real
+
+    def broken(raw, prefer_html=False):
+        pm = real(raw, prefer_html)
+        pm.text = b"bytes, not text"
+        return pm
+    mime.parse = broken
+    win.shown_key = None
+    win.msg_sel.set_selected(min(1, win.msg_model.get_n_items() - 1))
+    win._show_selected()
+
+
+@step(800)
+def broken_view_is_explained(win):
+    from postroom import mime
+    mime.parse = win._real_parse
+    text = body_text(win)
+    check("a message that fails to show says so", "couldn't be loaded" in text, text[:120])
+    check("in plain words, not Python's", "Something went wrong inside Postroom" in text
+          and "concatenate" not in text, text[:200])
+    check("and the status bar says so too", "Something went wrong" in win.status.get_text(),
+          win.status.get_text())
+
+
 @step(1200)
 def finish(win):
     check("no uncaught exceptions", not errors, errors[0][-300:] if errors else "")
