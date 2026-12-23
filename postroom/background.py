@@ -74,7 +74,7 @@ def tell(text: str, sound: bool, speak: bool) -> None:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     if _notifications_available() and shutil.which("notify-send"):
         subprocess.Popen(["notify-send", "--app-name=Postroom", "--icon=mail-unread",
-                          "Postroom", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          "--", "Postroom", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
 
 
