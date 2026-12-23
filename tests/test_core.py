@@ -325,3 +325,18 @@ class ConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_body_that_is_not_text_still_opens():
+    """A mail whose only part is not text (application/octet-stream) gave
+    bytes, and opening it crashed (December 23, 2026)."""
+    from email.message import EmailMessage
+    from postroom import mime
+    m = EmailMessage()
+    m["From"] = "a@example.com"
+    m["To"] = "b@example.com"
+    m["Subject"] = "raw"
+    m.set_content(b"Hello raw bytes body", maintype="application", subtype="octet-stream")
+    pm = mime.parse(m.as_bytes())
+    assert isinstance(pm.text, str)
+    assert "Hello raw bytes body" in pm.text
