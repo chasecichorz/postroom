@@ -15,7 +15,7 @@ from gi.repository import GLib
 
 from . import carddav, contacts, credentials, oauth2, passwords, sending
 from .config import Account
-from .imap import NETWORK_ERRORS, ImapClient, ImapError, uid_set
+from .imap import NETWORK_ERRORS, ImapClient, ImapError, network_problem, uid_set
 from .models import Folder, Message
 from .store import Store
 
@@ -33,9 +33,27 @@ class SyncResult:
     first: bool = False   # the folder had nothing cached: everything in `new` is old mail
 
 
-def _on_main(fn, *args):
+#: Told about a mistake in Postroom itself that nothing else will report (set by the
+#: main window, to say it aloud). Takes the exception.
+unexpected_error = None
+
+
+def _on_main(fn, *args, on_error=None):
+    """Run fn(*args) on the GTK main loop. If it fails, the failure is logged in
+    postroom.log and reported: to on_error if there is one, otherwise to
+    unexpected_error. Before, it went only to the terminal, and the window was
+    left showing "Loading message…" for good (December 23, 2026)."""
     def run():
-        fn(*args)
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001 - reported below
+            log.exception("showing the result of %s failed", getattr(fn, "__name__", fn))
+            report = on_error if on_error is not None and on_error is not fn else unexpected_error
+            if report is not None:
+                try:
+                    report(e)
+                except Exception:  # noqa: BLE001
+                    log.exception("reporting a failure failed")
         return GLib.SOURCE_REMOVE
     GLib.idle_add(run)
 
@@ -80,7 +98,7 @@ class AccountSession:
                     _on_main(on_error, e)
             else:
                 if on_done:
-                    _on_main(on_done, result)
+                    _on_main(on_done, result, on_error=on_error)
         self._jobs = [(future, w) for future, w in self._jobs if not future.done()]
         self._jobs.append((self.pool.submit(job), write))
 
@@ -104,14 +122,20 @@ class AccountSession:
     def _run(self, op, retry=True):
         """Run op(client); on a dropped connection, reconnect once and retry."""
         c = self._client()
+        if not retry:
+            c.check_alive()
         try:
             return op(c)
-        except NETWORK_ERRORS:
+        except NETWORK_ERRORS as e:
             c.close()
             if not retry:
                 raise ImapError("The connection was lost. The operation may have completed; "
-                                "refresh the folder before trying again.")
+                                "refresh the folder before trying again.") from e
+        try:
             return op(c)
+        except NETWORK_ERRORS as e:
+            c.close()
+            raise ImapError(network_problem(self.account.imap_host, e)) from e
 
     def list_folders(self) -> list[Folder]:
         folders = self._run(lambda c: c.list_folders())

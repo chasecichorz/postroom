@@ -10,11 +10,31 @@ from .. import credentials, folder_tree, mime, passwords, sounds, threads
 from ..config import APP_NAME, Account, cache_dir
 from ..folder_tree import FolderNode
 from ..models import Folder, Message
+from .. import session
 from ..session import AccountSession
 from .common import (TypeAhead, announce, close_on_alt_f4, focus_list, focus_within,
                      label_menu_items, mods, select_and_focus, set_description, set_label)
 
 log = logging.getLogger(__name__)
+
+
+def plain_error(e: Exception) -> str:
+    """What to tell you about a failure. Postroom's own errors are already in plain
+    words. Anything else is a mistake in Postroom: say so, and where the details are,
+    instead of reading out Python's message."""
+    from ..credentials import CredentialError
+    from ..imap import ImapError
+    from ..sending import SendError
+    if isinstance(e, (ImapError, SendError, CredentialError)) and str(e):
+        return str(e)
+    if isinstance(e, OSError):   # saving a file, mostly: "Permission denied (/path)"
+        if e.strerror:
+            return e.strerror + (f" ({e.filename})." if e.filename else ".")
+        from ..imap import network_problem
+        return network_problem("the mail server", e)
+    return ("Something went wrong inside Postroom, so what it was doing may not have "
+            f"finished ({type(e).__name__}). The details are in postroom.log, in "
+            f"{cache_dir()}.")
 
 
 # -- list items ------------------------------------------------------------------------------
@@ -125,6 +145,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._sync_timer = 0
         self._first_focus_done = False
         self._inbox_when_loaded: str | None = None
+        self._failing: set[str] = set()   # accounts whose last check failed (see _quiet_error)
+        session.unexpected_error = self._unexpected
         self.set_default_size(self.cfg.settings.window_width, self.cfg.settings.window_height)
 
         self._build_actions()
@@ -822,7 +844,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         if self.shown_key == m.key:
             self.shown_key = None
-            self.body.get_buffer().set_text(f"This message couldn't be loaded.\n\n{e}")
+            self.body.get_buffer().set_text(f"This message couldn't be loaded.\n\n{plain_error(e)}")
         self._error(e)
 
     def _opened(self):
@@ -1059,9 +1081,10 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.shown and self.shown[0].key == m.key:
             return cb(m, self.shown[1])
         sess = self.sessions[m.account_id]
-        sess.submit(sess.fetch_body, m.folder, m.uid,
-                    on_done=lambda raw: cb(m, mime.parse(raw, self.cfg.settings.prefer_html)),
-                    on_error=self._error)
+        prefer_html = self.cfg.settings.prefer_html
+        # Read through on the worker: a very long message must not freeze the window.
+        sess.submit(lambda: mime.parse(sess.fetch_body(m.folder, m.uid), prefer_html),
+                    on_done=lambda pm: cb(m, pm), on_error=self._error)
 
     def compose_new(self):
         from ..sending import Draft
@@ -1251,7 +1274,7 @@ class MainWindow(Gtk.ApplicationWindow):
         from .pickers import LinkPicker
         LinkPicker(self, links).present()
 
-    def sync_current(self, announce_new: bool = False):
+    def sync_current(self, announce_new: bool = False, quiet: bool = False):
         sess = self._session()
         if not sess or not self.folder:
             return
@@ -1260,9 +1283,10 @@ class MainWindow(Gtk.ApplicationWindow):
             self._set_status(f"Loading {self.folder.display_name}…")
         sess.submit(sess.sync_folder, path,
                     on_done=lambda r: self._synced(acct, path, r, announce_new),
-                    on_error=self._error)
+                    on_error=(lambda e: self._quiet_error(acct, e)) if quiet else self._error)
 
     def _synced(self, acct: Account, path: str, result, announce_new: bool):
+        self._check_worked(acct)
         if not (self.account and self.folder and acct.id == self.account.id and path == self.folder.path):
             return
         if self._search is None and (result.changed or not self.messages):
@@ -1309,7 +1333,7 @@ class MainWindow(Gtk.ApplicationWindow):
         current = None
         if self.account and self.folder:
             current = (self.account.id, self.folder.path)
-            self.sync_current(announce_new=True)
+            self.sync_current(announce_new=True, quiet=True)
         for acct in self.cfg.accounts:
             sess = self.sessions.get(acct.id)
             if not sess:
@@ -1318,10 +1342,12 @@ class MainWindow(Gtk.ApplicationWindow):
             if (acct.id, inbox) == current:
                 continue
             sess.submit(sess.sync_folder, inbox,
-                        on_done=lambda r, a=acct, p=inbox: self._background_synced(a, p, r))
+                        on_done=lambda r, a=acct, p=inbox: self._background_synced(a, p, r),
+                        on_error=lambda e, a=acct: self._quiet_error(a, e))
         return GLib.SOURCE_CONTINUE
 
     def _background_synced(self, acct: Account, path: str, result):
+        self._check_worked(acct)
         if self._search is None and result.changed and self.account and self.folder and \
                 (acct.id, path) == (self.account.id, self.folder.path):
             self._populate(self.store.messages(acct.id, path))
@@ -1480,7 +1506,27 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _error(self, e: Exception):
         log.warning("error: %s", e)
-        self.say(str(e) or e.__class__.__name__, important=True)
+        self.say(plain_error(e), important=True)
+
+    def _unexpected(self, e: Exception):
+        """A mistake in Postroom itself, with nothing else to report it (session.unexpected_error)."""
+        self.say(plain_error(e), important=True)
+
+    def _quiet_error(self, acct: Account, e: Exception):
+        """A check made by itself (every few minutes) failed. Said once, not every time:
+        while a computer is offline, the same words every two minutes over whatever
+        you are doing helped nobody. Said again only after a check has worked."""
+        log.warning("%s: checking failed: %s", acct.name, e)
+        if acct.id in self._failing:
+            self._set_status(plain_error(e))
+            return
+        self._failing.add(acct.id)
+        self._error(e)
+
+    def _check_worked(self, acct: Account):
+        if acct.id in self._failing:
+            self._failing.discard(acct.id)
+            self.say(f"{acct.name} can be reached again")
 
     def _set_status(self, text: str):
         self.status.set_text(text)
