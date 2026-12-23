@@ -63,9 +63,15 @@ def store(account_id: str, label: str, password: str) -> None:
         try:
             Secret.password_store_sync(_SCHEMA, {"account_id": account_id},
                                        Secret.COLLECTION_DEFAULT, label, password, None)
-            return
         except GLib.Error:
             pass
+        else:
+            # Saved in the keyring now: a copy left in the file from a time without a
+            # keyring (an old password, perhaps) must not stay there in plain text.
+            data = _read_file()
+            if data.pop(account_id, None) is not None:
+                _write_file(data)
+            return
     data = _read_file()
     data[account_id] = password
     _write_file(data)

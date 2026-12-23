@@ -293,8 +293,12 @@ def browser_page(pm: ParsedMessage) -> str:
     subject = pm.subject or "(no subject)"
     lines = [("From", pm.from_), ("To", pm.to), ("Cc", pm.cc), ("Date", pm.date)]
     header = "".join(f"<p><b>{name}:</b> {esc(value)}</p>" for name, value in lines if value)
+    # x-dns-prefetch-control: browsers look up the address of every link on a page ahead
+    # of time, which tells a sender's name server that the message was opened.
     return ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
             f"<meta http-equiv=\"Content-Security-Policy\" content=\"{BROWSER_POLICY}\">"
+            "<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">"
+            "<meta name=\"referrer\" content=\"no-referrer\">"
             f"<title>{esc(subject)}</title></head><body>"
             f"<h1>{esc(subject)}</h1>{header}<hr>\n{body}\n</body></html>\n")
 

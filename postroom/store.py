@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -49,7 +50,11 @@ def _msg(r) -> Message:
 
 class Store:
     def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Copies of your mail are kept here: only you may read them, like drafts.db.
+        # SQLite gives its -wal and -shm files the same permissions.
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        path.chmod(0o600)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.RLock()
         with self.lock:
