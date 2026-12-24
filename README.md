@@ -76,17 +76,51 @@ from, like "New mail from Ann Lee: Lunch on Friday?". The View menu turns the so
 
 ### When Postroom is closed
 
-`postroom --background` keeps checking every account's Inbox when the window is closed. It
-opens the Inbox read-only, plays the chime, and speaks who new mail is from through
-speech-dispatcher (`spd-say`), as I38's own scripts do. It also sends a desktop
-notification when a notification service such as dunst is running. It stays quiet while
-the Postroom window is open, and never announces mail you've already been told about. Its
-log is `~/.cache/postroom/background.log`. To start it with i3, add this to
-`~/.config/i3/customizations`:
+Each account has a switch in File, Edit Account (Alt+A there): **Tell me about new mail
+when Postroom is closed**. While it is on, Postroom keeps watching that account's Inbox
+after you close the window, from the moment you log in, and tells you about new mail
+with its chime, the spoken words above and a desktop notification. Activate the
+notification (Enter on it in the Sona desktop's list, Super+N, or a click elsewhere) and
+Postroom opens with that message in the reading pane.
+
+- New accounts have the switch on. Accounts you had before this came are not turned on
+  by themselves: the first time the new Postroom starts, it asks you once for each of
+  them ("New mail in Personal while Postroom is closed?"). Yes turns it on; No, Escape or
+  closing the question leaves it off. Either way you can change it in Edit Account.
+- Turning a switch on starts the check at once; it starts by itself at every login while
+  any switch is on. Turn every switch off and it stops at once and no longer starts at
+  login. How: Postroom writes a login entry,
+  `~/.config/autostart/io.github.postroom.Postroom.Background.desktop`, which every desktop
+  that starts programs at login reads (GNOME, KDE Plasma, MATE, Xfce, Cinnamon, LXQt, the
+  Sona desktop), and removes it when all switches are off. Your desktop's list of startup
+  programs shows it as "Postroom new mail check"; switched off there, it stays off until
+  you turn a switch on again in Postroom.
+- Mail comes at once where the server can say so (IMAP IDLE: Gmail, Outlook, iCloud,
+  Fastmail and most others) and Python is 3.14 or later. Otherwise Postroom looks every
+  few minutes. In between it sleeps: no checking, nothing for the processor to do.
+- It stays quiet, and keeps no connection open, while the Postroom window is open: the
+  window tells you itself. It never tells you about the same mail twice, nor about mail
+  the window already showed you, nor about mail already read elsewhere.
+- Do not disturb is kept: the Sona desktop's (Super+Control+N), GNOME's and Cinnamon's
+  "notifications off", KDE Plasma's and Xfce's do not disturb. Then there is no sound and
+  nothing is said; the notification is still sent, and your notification service keeps
+  it quietly. On the Sona desktop the notification is read by your screen reader, so
+  Postroom does not speak it as well. Elsewhere Postroom speaks through the Sona screen
+  reader add-on when there is one, or speech-dispatcher (`spd-say`).
+- A lost network, or the computer sleeping, is waited out: it looks again as soon as
+  the network is back or the computer wakes. A browser sign-in is renewed as the window
+  does it. A password the server refuses is not tried again and again (that can get an
+  account locked): it waits half an hour, or until you save the account again.
+- Its log is `~/.cache/postroom/background.log` (no subjects or senders are written there).
+
+Window managers that don't start login entries by themselves (i3, sway) can run it from
+their own startup, for example in `~/.config/i3/customizations`:
 
 ```
-exec --no-startup-id ~/.local/bin/postroom --background
+exec --no-startup-id postroom --background
 ```
+
+It checks only the accounts whose switch is on, and ends by itself when none is.
 
 ## Address book
 
@@ -213,8 +247,8 @@ You can also build each package by hand:
   `rpmbuild -bb --define "_sourcedir $PWD" packaging/postroom.spec`
 
 Dependencies are pulled in by the package manager: Python 3.10 or later, PyGObject,
-GTK 4 and libsecret. Speech Dispatcher, libnotify and PipeWire are recommended for
-background mail alerts. The Debian and Fedora packages keep Postroom's modules in
+GTK 4 and libsecret. Speech Dispatcher and PipeWire are recommended for new mail
+while Postroom is closed. The Debian and Fedora packages keep Postroom's modules in
 /usr/share/postroom; the Arch package uses Python's site-packages.
 
 The packages install /usr/bin/postroom and a desktop entry. If you keep a checkout
@@ -230,12 +264,14 @@ in `~/.config/postroom/oauth-clients.json`.
 python3 -m unittest tests.test_core                                # mail, cache, threading
 python3 -m unittest tests.test_accounts                            # finding servers, browser sign-in
 python3 -m unittest tests.test_contacts                            # address book, Google contacts
-python3 -m unittest tests.test_background                          # checking while closed
+python3 -m unittest tests.test_background                          # new mail while closed: the parts
+python3 -m unittest tests.test_background_service                  # ...and all of it, in a private session
 python3 -m unittest tests.test_readiness tests.test_ui_guards       # drafts, sending, search, history and guards
 xvfb-run -a dbus-run-session -- python3 -m tests.completion_probe  # what To suggestions say
 xvfb-run -a dbus-run-session -- python3 -m tests.ui_smoke          # the window, on a hidden screen
 xvfb-run -a dbus-run-session -- python3 -m tests.menu_probe        # asserted real-key menu checks
 xvfb-run -a dbus-run-session -- python3 -m tests.a11y_probe        # what a screen reader is told
+xvfb-run -a dbus-run-session -- python3 -m tests.switch_probe      # the new-mail question and switch
 python3 -m tests.fake_app                                          # try it with a pretend account
 ```
 

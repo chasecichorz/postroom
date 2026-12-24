@@ -1324,7 +1324,8 @@ class MainWindow(Gtk.ApplicationWindow):
         """Whether the background check already told you about this message (while
         Postroom was closed). Its record: the Inbox's UIDVALIDITY and the highest UID told."""
         if not any(f.path == m.folder and f.special == "inbox"
-                   for f in self.sessions[m.account_id].folders) and m.folder != "INBOX":
+                   for f in getattr(self.sessions.get(m.account_id), "folders", [])) \
+                and m.folder != "INBOX":
             return False
         mine = self.store.meta(f"bg:{m.account_id}")
         try:

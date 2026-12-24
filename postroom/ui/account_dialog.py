@@ -106,8 +106,13 @@ class AccountDialog(Gtk.Window):
 
         # On for a new account. An account from before there was a choice shows it off,
         # and stays undecided (Postroom asks once) unless you change it here.
+        # A switch to see, told to screen readers as a check box. GTK 4 gives a switch
+        # that is on the state "checked", and Linda's code looks for "on", so it would read
+        # "switch, checked, off" (found by reading Linda's source, December 24, 2026). A
+        # check box is read right by Linda and Orca alike: "checked" or "not checked".
         self.notify_closed = Gtk.Switch(active=account is None or account.notify_closed is True,
-                                        valign=Gtk.Align.CENTER)
+                                        valign=Gtk.Align.CENTER,
+                                        accessible_role=Gtk.AccessibleRole.CHECKBOX)
         self._notify_touched = False
         self.notify_closed.connect("notify::active", self._notify_toggled)
         notify_label = Gtk.Label(label=NOTIFY_LABEL, use_underline=True,

@@ -593,6 +593,9 @@ class Service:
         return owner, name, set(caps)
 
     def tell(self, acct: Account, inbox: str, uidvalidity: int, fresh: list[Message]) -> None:
+        w = self.watchers.get(acct.id)
+        if w is None or w.stopping:
+            return   # its switch was turned off a moment ago
         s = self.cfg.settings
         several = len(self.cfg.accounts) > 1
         quiet = do_not_disturb(self.bus)

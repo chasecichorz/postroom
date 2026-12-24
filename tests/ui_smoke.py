@@ -515,7 +515,8 @@ def switch_in_the_dialog(win):
     win._dlg = d
     sw = d.notify_closed
     check("the switch is shown", sw.get_visible() and isinstance(sw, _Gtk.Switch))
-    check("and says what it does", sw.get_accessible_role() == _Gtk.AccessibleRole.SWITCH)
+    check("read as a check box, which screen readers say right",
+          sw.get_accessible_role() == _Gtk.AccessibleRole.CHECKBOX)
     check("off for an account where it was turned off", not sw.get_active())
     # Tab order: after the sign-in buttons, before the server settings.
     order, w = [], d.email
