@@ -96,6 +96,12 @@ class ComposeWindow(Gtk.Window):
         self.add_controller(sc)
         close_on_alt_f4(self)
         self.connect("close-request", self._on_close_request)
+        # GTK 4 says "destroy" only when the last reference to the window goes, and the
+        # main window's list of message windows holds one: so a sent or closed message
+        # window stayed on that list for good, counted as still sending. Editing that
+        # account, and closing Postroom, then waited for it forever. A window that is
+        # closed or destroyed is unrealized at once.
+        self.connect("unrealize", self._destroyed)
         self.connect("destroy", self._destroyed)
         self._refresh_attachments()
         self._retitle()
@@ -259,6 +265,9 @@ class ComposeWindow(Gtk.Window):
         return True
 
     def _destroyed(self, *_):
+        if getattr(self, "_gone", False):
+            return
+        self._gone = True
         if self._autosave_source:
             GLib.source_remove(self._autosave_source)
             self._autosave_source = 0

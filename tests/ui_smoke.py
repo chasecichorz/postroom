@@ -218,6 +218,11 @@ def sent(win):
     raw_flags = [f for raw, f in mb().folders["INBOX"].values() if b"Great, see you" in raw][0]
     check("original marked answered", "\\answered" in raw_flags)
     check("status says sent", win.status.get_text() == "Message sent", win.status.get_text())
+    # Before December 24, 2026 the sent message's window stayed on the list of open message
+    # windows, still "sending": Edit Account and closing Postroom waited for it for good.
+    check("the sent message's window is gone", not win.composers,
+          str([c.draft.subject for c in win.composers.values()]))
+    check("so editing the account is not held up", not win._sending_for(acct.id))
     win.lookup_action("conversations").change_state(GLib.Variant.new_boolean(False))
     check("conversations off flattens the list", len(rows(win)) == 3, str(rows(win)))
     win.lookup_action("conversations").change_state(GLib.Variant.new_boolean(True))
