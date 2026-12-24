@@ -46,6 +46,11 @@ class ImapError(Exception):
     pass
 
 
+class SignInError(ImapError):
+    """The server refused the password or sign-in. Trying again at once won't help, and
+    many tries in a row can get an account locked."""
+
+
 def network_problem(host: str, e: BaseException) -> str:
     """Say in plain words why a mail server could not be reached or stopped answering."""
     if isinstance(e, ssl.SSLCertVerificationError):
@@ -229,6 +234,14 @@ class ImapClient:
                 conn.authenticate("XOAUTH2", lambda _: xoauth2(self.account.login, secret).encode())
             else:
                 conn.login(self.account.login, secret)
+        except imaplib.IMAP4.abort as e:
+            # The connection was lost while signing in: the network, not the password.
+            # (abort is a kind of IMAP4.error, so it is caught first.)
+            try:
+                conn.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            raise ImapError(network_problem(self.account.imap_host, e)) from e
         except imaplib.IMAP4.error as e:
             if self.account.auth == "oauth2":
                 from .credentials import invalidate
@@ -238,7 +251,7 @@ class ImapClient:
             except Exception:  # noqa: BLE001
                 pass
             msg = e.args[0].decode() if e.args and isinstance(e.args[0], bytes) else str(e)
-            raise ImapError(f"Sign-in failed: {msg}") from e
+            raise SignInError(f"Sign-in failed: {msg}") from e
         self.conn = conn
         self.caps = {c.upper() for c in conn.capabilities}
         self.selected = None
@@ -285,6 +298,71 @@ class ImapClient:
     def is_gmail(self) -> bool:
         return "X-GM-EXT-1" in self.caps
 
+    # -- waiting for news (IMAP IDLE, RFC 2177) ---------------------------------------------
+    @property
+    def can_idle(self) -> bool:
+        """Whether the server can tell us about new mail as it comes. Needs Python 3.14's
+        imaplib (IMAP4.idle); older Pythons check every few minutes instead."""
+        return "IDLE" in self.caps and hasattr(imaplib.IMAP4, "idle")
+
+    def learn_capabilities(self) -> None:
+        """Ask again what the server can do. Some servers (iCloud's, for one) name IDLE only
+        after signing in, and imaplib keeps only the list from before."""
+        c = self._c()
+        if "IDLE" in self.caps:
+            return
+        typ, data = c.capability()
+        if typ == "OK" and data and isinstance(data[-1], bytes):
+            words = data[-1].decode("ascii", "replace").upper().split()
+            c.capabilities = tuple(words)
+            self.caps = set(words)
+
+    def keep_alive(self, idle: int = 120, interval: int = 30, count: int = 4) -> None:
+        """Let the system, not Postroom, check a quiet connection now and then (TCP
+        keepalive). Home routers forget connections that say nothing for a while, and after
+        sleep or a network change a dead one is noticed within a few minutes. Postroom itself
+        sleeps meanwhile."""
+        sock = self._c().socket()
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for name, value in (("TCP_KEEPIDLE", idle), ("TCP_KEEPINTVL", interval),
+                                ("TCP_KEEPCNT", count)):
+                if hasattr(socket, name):
+                    sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+        except OSError:
+            pass
+
+    def wait_for_news(self, seconds: float) -> bool:
+        """IDLE on the selected folder for up to `seconds`. True as soon as the server says
+        the folder changed (new mail, most likely), False when the time is up. A connection
+        that is lost, or that the server ends, raises imaplib's abort or OSError."""
+        conn = self._c()
+        # News that came while something else was asked (it arrives as "* N EXISTS" during
+        # the last FETCH, and imaplib keeps it aside): look now instead of waiting.
+        if conn.untagged_responses.pop("EXISTS", None):
+            return True
+        with conn.idle(duration=seconds) as idler:
+            for typ, _data in idler:
+                if typ in ("EXISTS", "RECENT"):
+                    return True
+                if typ == "BYE":
+                    raise imaplib.IMAP4.abort("the server ended the connection")
+        self.last_used = time.monotonic()
+        return False
+
+    def interrupt(self) -> None:
+        """From another thread: end whatever this connection is waiting for, at once. The
+        thread using it then gets an error and leaves it."""
+        conn = self.conn
+        sock = conn.socket() if conn is not None else None
+        if sock is None:
+            return
+        try:
+            # The plain socket's shutdown, under any TLS: it wakes a thread blocked reading.
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
+
     # -- folders ----------------------------------------------------------------------------
     def list_folders(self) -> list[Folder]:
         data = self._ok(self._c().list(), "Listing folders")
@@ -303,6 +381,9 @@ class ImapClient:
         data = self._ok(c.select(quote(path), readonly=readonly), f"Opening {path}")
         self.selected = path
         exists = int(data[0] or 0)
+        # imaplib leaves the count it just gave us in its list: taken out, so that only news
+        # that comes later is found there (wait_for_news).
+        c.untagged_responses.pop("EXISTS", None)
         uv = c.untagged_responses.pop("UIDVALIDITY", [b"0"])[-1]
         return exists, int(uv)
 

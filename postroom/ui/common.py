@@ -257,3 +257,68 @@ def confirm(parent, message, detail, cancel_label, ok_label, on_ok):
     cancel.grab_focus()
     win.present()
     return win
+
+
+def ask(parent, question, detail, yes_label, no_label, on_answer):
+    """Ask a yes or no question in an ordinary tiled window. on_answer(True) for yes;
+    on_answer(False) for no, Escape or closing the window. Nothing is called if the
+    window goes away unanswered (Postroom quitting): the question is asked again later.
+    The question is the window's title, and the explanation is read with each button."""
+    win = Gtk.Window(title=question, default_width=460)
+    win.set_application(parent.get_application())
+    standalone_window(win, parent)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                  margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+    win.set_child(box)
+    heading = Gtk.Label(label=question, wrap=True, xalign=0)
+    heading.add_css_class("pane-heading")
+    box.append(heading)
+    box.append(Gtk.Label(label=detail, wrap=True, xalign=0, selectable=False))
+    buttons = Gtk.Box(spacing=12)
+    yes = Gtk.Button(label=yes_label, use_underline=True)
+    no = Gtk.Button(label=no_label, use_underline=True)
+    for b in (yes, no):
+        set_description(b, detail)
+        buttons.append(b)
+    box.append(buttons)
+    answered = []
+
+    def answer(value, closing=False):
+        if answered:
+            return
+        answered.append(value)
+        if not closing:
+            win.close()
+        on_answer(value)
+    yes.connect("clicked", lambda *_: answer(True))
+    no.connect("clicked", lambda *_: answer(False))
+    # Escape, Alt+F4 and the close button count as no. (answer closes the window this way
+    # too, by then already answered.)
+    win.connect("close-request", lambda *_: (answer(False, closing=True), False)[1])
+    keys = Gtk.EventControllerKey()
+    keys.connect("key-pressed", lambda _c, key, _code, state:
+                 (answer(False), True)[1] if key == Gdk.KEY_Escape and not mods(state) else False)
+    win.add_controller(keys)
+    yes.grab_focus()
+    win.present()
+    return win
+
+
+def bring_forward(win: Gtk.Window) -> None:
+    """Present `win` so that it really gets the keyboard, also when a program in the
+    background asked for it (a new-mail notification). On X11 the window manager wants the
+    X server's own time for that, or it opens the window behind the others and the screen
+    reader never reads it."""
+    win.present()
+    try:
+        import gi
+        gi.require_version("GdkX11", "4.0")
+        from gi.repository import GdkX11
+    except (ImportError, ValueError):
+        return
+    surface = win.get_surface()
+    if surface is not None and isinstance(surface, GdkX11.X11Surface):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            win.present_with_time(GdkX11.x11_get_server_time(surface))

@@ -62,6 +62,23 @@ MESSAGE_SECTIONS = [
 ]
 
 
+def message_link(uri: str):
+    """(account id, folder, uid, uidvalidity or None) from a postroom:open link
+    (background.open_uri), or None."""
+    from urllib.parse import parse_qs, urlsplit
+    parts = urlsplit(uri)
+    # GIO may hand it over as postroom:///open?...
+    if parts.scheme.lower() != "postroom" or parts.path.strip("/") != "open":
+        return None
+    q = parse_qs(parts.query)
+    try:
+        uv = q.get("uidvalidity")
+        return (q["account"][0], q.get("folder", ["INBOX"])[0], int(q["uid"][0]),
+                int(uv[0]) if uv else None)
+    except (KeyError, IndexError, ValueError):
+        return None
+
+
 class PostroomApp(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
@@ -118,13 +135,21 @@ class PostroomApp(Gtk.Application):
     def do_open(self, files, n_files, hint):
         # Started with a mail link (postroom mailto:someone@example.com), as
         # the default email program is when a mail link is clicked: open the
-        # main window, then a new message already filled in.
+        # main window, then a new message already filled in. Or with a
+        # postroom:open link, from a new-mail notification: that message.
         from .sending import from_mailto
         self.do_activate()
         if not self.cfg.accounts:
             return
         for f in files:
-            draft = from_mailto(f.get_uri())
+            uri = f.get_uri()
+            target = message_link(uri)
+            if target is not None:
+                from .ui.common import bring_forward
+                bring_forward(self.window)
+                self.window.open_message(*target)
+                continue
+            draft = from_mailto(uri)
             if draft is not None:
                 self.window._open_compose(draft)
 

@@ -6,9 +6,8 @@ pkgdesc='Accessible keyboard-first GTK email client'
 arch=('any')
 license=('GPL-3.0-or-later' 'MPL-2.0')
 depends=('python' 'python-gobject' 'gtk4>=4.24' 'libsecret')
-checkdepends=('xorg-server-xvfb' 'xorg-xauth' 'xdotool' 'dbus' 'at-spi2-core')
-optdepends=('speech-dispatcher: spoken background mail notifications'
-            'libnotify: desktop background mail notifications'
+checkdepends=('xorg-server-xvfb' 'xorg-xauth' 'xdotool' 'dbus' 'at-spi2-core' 'openssl')
+optdepends=('speech-dispatcher: spoken new mail while Postroom is closed'
             'pipewire-audio: new-mail sound through pw-play'
             'libpulse: alternative new-mail sound through paplay'
             'alsa-utils: alternative new-mail sound through aplay')
@@ -23,7 +22,8 @@ check() {
     export POSTROOM_PROFILE="$test_profile" POSTROOM_NO_KEYRING=1
     python -m unittest discover -s tests || return
     xvfb-run -a dbus-run-session -- python -m tests.ui_smoke || return
-    xvfb-run -a dbus-run-session -- python -m tests.menu_probe
+    xvfb-run -a dbus-run-session -- python -m tests.menu_probe || return
+    xvfb-run -a dbus-run-session -- python -m tests.switch_probe
 }
 
 package() {

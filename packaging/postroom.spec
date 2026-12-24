@@ -14,7 +14,6 @@ Requires:       python3-gobject
 Requires:       gtk4
 Requires:       libsecret
 Recommends:     speech-dispatcher-utils
-Recommends:     libnotify
 Recommends:     pipewire-utils
 
 %description

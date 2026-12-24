@@ -87,8 +87,25 @@ def secret(account: Account) -> str:
         before = tokens.dumps()
         try:
             oauth2.refresh(issuer, client, tokens)
-        except oauth2.OAuthError as e:
+        except oauth2.OAuthUnreachable as e:
             raise CredentialError(str(e)) from e
+        except oauth2.OAuthError as e:
+            # Postroom's window and its background check each keep the sign-in in memory.
+            # A provider that hands out a new refresh token each time (Microsoft) may have
+            # given one to the other: the saved one is then newer than ours. Try that once.
+            saved = passwords.lookup(_key(account.id))
+            try:
+                fresh = oauth2.Tokens.loads(saved) if saved else None
+            except oauth2.OAuthError:
+                fresh = None
+            if fresh is None or fresh.refresh_token == tokens.refresh_token:
+                raise CredentialError(str(e)) from e
+            tokens = _tokens[account.id] = fresh
+            before = tokens.dumps()
+            try:
+                oauth2.refresh(issuer, client, tokens)
+            except oauth2.OAuthError as e2:
+                raise CredentialError(str(e2)) from e2
         if tokens.dumps() != before:  # a rotated refresh token, or a newly known scope
             passwords.store(_key(account.id), f"Postroom sign-in: {account.email}", tokens.dumps())
         return tokens.access_token

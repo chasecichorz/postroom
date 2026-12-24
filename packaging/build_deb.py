@@ -31,7 +31,7 @@ Maintainer: Postroom developers <postroom@users.noreply.github.com>
 Section: mail
 Priority: optional
 Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, gir1.2-secret-1, libsecret-1-0
-Recommends: speech-dispatcher, libnotify-bin, pipewire-bin | pulseaudio-utils | alsa-utils
+Recommends: speech-dispatcher, pipewire-bin | pulseaudio-utils | alsa-utils
 Homepage: https://github.com/chasecichorz/postroom
 Description: Accessible keyboard-first GTK email client
  Postroom is an IMAP and SMTP email client built for screen reader users,
