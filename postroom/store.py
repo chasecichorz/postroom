@@ -214,3 +214,5 @@ class Store:
         with self.lock, self.db:
             for table in ("messages", "folder_state", "folder_list", "bodies"):
                 self.db.execute(f"DELETE FROM {table} WHERE account=?", (account,))
+            # What the background new-mail check last told about (background.Checker).
+            self.db.execute("DELETE FROM meta WHERE key=?", (f"bg:{account}",))

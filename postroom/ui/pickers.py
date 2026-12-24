@@ -150,6 +150,14 @@ Ctrl+Shift+H: switch between the plain text and formatted versions
 Ctrl+Shift+B: open the message in your web browser (nothing is fetched from the internet)
 F5: check for new mail
 
+New mail while Postroom is closed
+Each account has a switch for it in File, Edit Account (Alt+A there):
+"Tell me about new mail when Postroom is closed". While any switch is on, Postroom
+keeps watching those Inboxes after you close it, from when you log in: its sound,
+spoken words and a notification. Activate the notification (Enter in Sona's list)
+to open that message here. Do not disturb keeps it quiet. Turn every switch off
+and it stops, and no longer starts when you log in
+
 Compose window
 Alt+M: From.  Alt+T: To.  Alt+C: Cc.  Alt+U: Subject.  Alt+Y: message body
 Alt+A: attach a file

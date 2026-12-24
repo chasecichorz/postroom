@@ -6,7 +6,7 @@ import time
 
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
-from .. import credentials, folder_tree, mime, passwords, sounds, threads
+from .. import autostart, credentials, folder_tree, mime, passwords, sounds, threads
 from ..config import APP_NAME, Account, cache_dir
 from ..folder_tree import FolderNode
 from ..models import Folder, Message
@@ -146,6 +146,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self._first_focus_done = False
         self._inbox_when_loaded: str | None = None
         self._failing: set[str] = set()   # accounts whose last check failed (see _quiet_error)
+        #: A message to show once it is in the list: (account id, folder, uid), from a
+        #: new-mail notification (open_message).
+        self._open_target: tuple | None = None
+        self._open_asked = 0.0
+        self._read_when_loaded: tuple | None = None
+        self._asking: set[str] = set()   # accounts being asked about the background check
         session.unexpected_error = self._unexpected
         self.set_default_size(self.cfg.settings.window_width, self.cfg.settings.window_height)
 
@@ -158,6 +164,7 @@ class MainWindow(Gtk.ApplicationWindow):
         GLib.timeout_add(1500, self._announce_drafts)
         if self.cfg.problem:
             GLib.timeout_add(2500, lambda: self.say(self.cfg.problem, important=True) or False)
+        GLib.timeout_add(3500, lambda: self._ask_about_background() or False)
         GLib.timeout_add_seconds(max(1, self.cfg.settings.check_minutes) * 60, self._periodic_check)
 
     # ===== construction =====================================================================
@@ -695,6 +702,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 focus_list(self.msg_view, self.msg_sel)
             self._on_message_selected()
         self._update_status()
+        self._show_target()
 
     def _show_empty(self, text: str):
         had_focus = focus_within(self, self.msg_stack)
@@ -827,6 +835,10 @@ class MainWindow(Gtk.ApplicationWindow):
             set_label(row, desc)
             self.att_list.append(row)
         self.att_box.set_visible(bool(pm.attachments))
+        if self._read_when_loaded == m.key:
+            # Opened from a new-mail notification: read it, now that it is here.
+            self._read_when_loaded = None
+            self.focus_reading()
         if focus_within(self, self.reading_pane):
             self._opened()
 
@@ -1285,16 +1297,22 @@ class MainWindow(Gtk.ApplicationWindow):
         acct, path = self.account, self.folder.path
         if not self.messages:
             self._set_status(f"Loading {self.folder.display_name}…")
+        started = time.monotonic()
         sess.submit(sess.sync_folder, path,
-                    on_done=lambda r: self._synced(acct, path, r, announce_new),
+                    on_done=lambda r: self._synced(acct, path, r, announce_new, started),
                     on_error=(lambda e: self._quiet_error(acct, e)) if quiet else self._error)
 
-    def _synced(self, acct: Account, path: str, result, announce_new: bool):
+    def _synced(self, acct: Account, path: str, result, announce_new: bool, started: float = 0.0):
         self._check_worked(acct)
         if not (self.account and self.folder and acct.id == self.account.id and path == self.folder.path):
             return
         if self._search is None and (result.changed or not self.messages):
             self._populate(self.store.messages(acct.id, path))
+        target = self._open_target
+        if target and target[:2] == (acct.id, path) and started >= self._open_asked:
+            # Brought up to date since it was asked for, and still not there.
+            self._open_target = None
+            self.say("That message is no longer in the Inbox")
         self.last_sync = time.time()
         self._update_status()
         sess = self.sessions[acct.id]
@@ -1302,9 +1320,24 @@ class MainWindow(Gtk.ApplicationWindow):
         if announce_new:
             self._notify_new(acct, result)
 
+    def _told_in_background(self, m: Message) -> bool:
+        """Whether the background check already told you about this message (while
+        Postroom was closed). Its record: the Inbox's UIDVALIDITY and the highest UID told."""
+        if not any(f.path == m.folder and f.special == "inbox"
+                   for f in self.sessions[m.account_id].folders) and m.folder != "INBOX":
+            return False
+        mine = self.store.meta(f"bg:{m.account_id}")
+        try:
+            uv, uid = (int(x) for x in (mine or "").split(":"))
+        except ValueError:
+            return False
+        return uv == self.store.uidvalidity(m.account_id, m.folder) and m.uid <= uid
+
     def _notify_new(self, acct: Account, result):
-        """Chime and say who new mail is from. Never for a folder's first download."""
-        fresh = sorted((m for m in result.new if not m.seen), key=lambda m: m.date_ts)
+        """Chime and say who new mail is from. Never for a folder's first download, nor
+        for mail the background check told you about already."""
+        fresh = sorted((m for m in result.new if not m.seen and not self._told_in_background(m)),
+                       key=lambda m: m.date_ts)
         if result.first or not fresh:
             return
         s = self.cfg.settings
@@ -1462,11 +1495,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 GLib.timeout_add(250, later)
             self.say("Account settings will be saved after sending finishes.")
             return
+        was_on = self._background_on()
         if is_new:
             self.cfg.accounts.append(acct)
         else:
             self.cfg.accounts = [acct if existing.id == acct.id else existing for existing in self.cfg.accounts]
         self.cfg.save()
+        self._follow_switches(was_on)
         if not is_new and acct.id in self.sessions:
             self.sessions.pop(acct.id).shutdown()
             self.account = None
@@ -1481,8 +1516,10 @@ class MainWindow(Gtk.ApplicationWindow):
             return self.say("No account selected")
 
         def go():
+            was_on = self._background_on()
             self.cfg.accounts = [a for a in self.cfg.accounts if a.id != acct.id]
             self.cfg.save()
+            self._follow_switches(was_on)
             credentials.forget(acct)
             self.store.forget_account(acct.id)
             self.app.drafts.forget_account(acct.id)
@@ -1494,6 +1531,103 @@ class MainWindow(Gtk.ApplicationWindow):
         self._confirm(f"Remove the account {acct.name}?",
                       "Your mail stays on the server. Only this computer forgets the account.",
                       "_Remove", go)
+
+    # ===== new mail while Postroom is closed ================================================
+    def _background_on(self) -> set[str]:
+        return {a.id for a in self.cfg.accounts if a.notify_closed is True}
+
+    def _follow_switches(self, was_on: set[str]):
+        """Start the background check at login (and now) while any switch is on; stop it
+        when all are off (autostart.py)."""
+        try:
+            autostart.apply(self.cfg, was_on)
+        except OSError as e:
+            log.warning("following the new-mail switches failed: %s", e)
+            self.say("Postroom couldn't set itself up to tell you about new mail while it is "
+                     f"closed: {plain_error(e)}", important=True)
+
+    def _ask_about_background(self):
+        """Once for each account from before the switch existed: would you like to be told
+        about its new mail while Postroom is closed? Nothing is turned on without asking."""
+        acct = next((a for a in self.cfg.accounts
+                     if a.notify_closed is None and a.id not in self._asking), None)
+        if acct is None:
+            return
+        self._asking.add(acct.id)
+        from .common import ask
+        ask(self, f"New mail in {acct.name} while Postroom is closed?",
+            f"Postroom can now keep watching the Inbox of {acct.name} after you close it, "
+            "and tell you when new mail comes: with its sound, spoken words and a "
+            "notification. It starts when you log in. You can change this any time in File, "
+            "Edit Account.",
+            "_Yes, tell me", "_No, thanks",
+            lambda yes, a=acct: self._answered_background(a, yes))
+
+    def _answered_background(self, acct: Account, yes: bool):
+        self._asking.discard(acct.id)
+        current = self.cfg.account(acct.id)
+        if current is None or current.notify_closed is not None:
+            return self._ask_about_background()
+        was_on = self._background_on()
+        current.notify_closed = yes
+        self.cfg.save()
+        self._follow_switches(was_on)
+        self.say(f"Postroom will tell you about new mail in {acct.name} while it is closed"
+                 if yes else f"Postroom will not tell you about new mail in {acct.name} while it "
+                 "is closed. You can change this in File, Edit Account.")
+        GLib.timeout_add(1500, lambda: self._ask_about_background() or False)
+
+    def open_message(self, account_id: str, folder: str, uid: int):
+        """Show a message, from a new-mail notification: its account, its folder, the
+        message selected, and then read in the reading pane."""
+        acct = self.cfg.account(account_id)
+        if acct is None:
+            return self.say("That account is no longer in Postroom", important=True)
+        self._open_target = (account_id, folder, uid)
+        self._open_asked = time.monotonic()
+        self._read_when_loaded = None
+        if not (self.account and self.account.id == account_id):
+            row = next((r for r in self._account_rows() if r.account.id == account_id), None)
+            if row is not None:
+                self.account_list.select_row(row)
+        if self.folder and self.folder.path == folder:
+            self._show_target()
+            self.sync_current()
+            return
+        self._inbox_when_loaded = None
+        if not self._open_folder(folder):
+            self._inbox_when_loaded = account_id
+
+    def _account_rows(self):
+        i = 0
+        while (row := self.account_list.get_row_at_index(i)) is not None:
+            yield row
+            i += 1
+
+    def _open_folder(self, path: str) -> bool:
+        for i in range(self.folder_model.get_n_items()):
+            f = self.folder_model.get_item(i).get_item().folder
+            if f and f.path == path:
+                self.folder_sel.set_selected(i)
+                self.focus_messages()
+                return True
+        return False
+
+    def _show_target(self):
+        target = self._open_target
+        if not target or not (self.account and self.folder and
+                              (self.account.id, self.folder.path) == target[:2]):
+            return
+        for i in range(self.msg_model.get_n_items()):
+            item = self.msg_model.get_item(i).get_item()
+            if any(m.key == target for m in item.messages):
+                self._open_target = None
+                self._read_when_loaded = item.message.key
+                select_and_focus(self.msg_view, i)
+                if self.shown_key == item.message.key and self.shown is not None:
+                    self._read_when_loaded = None
+                    self.focus_reading()
+                return
 
     # ===== helpers ==========================================================================
     def _confirm(self, message: str, detail: str, ok_label: str, on_ok):

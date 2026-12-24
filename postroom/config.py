@@ -29,6 +29,10 @@ def cache_dir() -> Path:
     return _xdg("XDG_CACHE_HOME", ".cache") / "postroom"
 
 
+class DamagedConfig(Exception):
+    """The settings file could not be read (only from Config.load(keep_damaged=False))."""
+
+
 @dataclass
 class Account:
     name: str                      # what the account list shows, e.g. "Personal"
@@ -44,6 +48,9 @@ class Account:
     auth: str = "password"         # "password" (app password) or "oauth2" (browser sign-in)
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     account_type: str = "auto"
+    #: "Tell me about new mail when Postroom is closed": True or False once you chose, None
+    #: for an account from before there was a choice (Postroom asks you once).
+    notify_closed: bool | None = None
 
     @property
     def login(self) -> str:
@@ -86,19 +93,26 @@ class Config:
         return config_dir() / "config.json"
 
     @classmethod
-    def load(cls) -> "Config":
+    def load(cls, keep_damaged: bool = True) -> "Config":
+        """Read the settings. A damaged file is put aside (see _damaged) unless
+        `keep_damaged` is False, as for the background check, which only reads: then
+        DamagedConfig is raised and the file is left for the window to deal with."""
         cfg = cls()
         try:
             text = cfg.path.read_text()
         except FileNotFoundError:
             return cfg
         except (OSError, ValueError) as e:   # ValueError: not text at all
+            if not keep_damaged:
+                raise DamagedConfig(str(e)) from e
             return cfg._damaged(f"it couldn't be read ({e})")
         try:
             data = json.loads(text)
             if not isinstance(data, dict):
                 raise ValueError("not a settings file")
-        except ValueError:
+        except ValueError as e:
+            if not keep_damaged:
+                raise DamagedConfig("it was damaged") from e
             return cfg._damaged("it was damaged")
         known_a = {f.name for f in fields(Account)}
         known_s = {f.name for f in fields(Settings)}
@@ -114,7 +128,7 @@ class Config:
                                        if k in known_s})
         except (TypeError, AttributeError):
             pass
-        if skipped:
+        if skipped and keep_damaged:
             cfg._damaged(f"{skipped} account{'s' if skipped != 1 else ''} in it couldn't be read")
         return cfg
 

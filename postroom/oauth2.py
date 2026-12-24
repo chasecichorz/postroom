@@ -156,6 +156,10 @@ class OAuthError(Exception):
     pass
 
 
+class OAuthUnreachable(OAuthError):
+    """The sign-in server could not be reached (no network): not a refused sign-in."""
+
+
 # ----- tokens --------------------------------------------------------------------------------
 @dataclass
 class Tokens:
@@ -200,7 +204,9 @@ def _post(url: str, form: dict) -> dict:
         if body.get("error") == "invalid_grant":
             raise OAuthError("The provider no longer accepts this sign-in. Sign in again.") from e
         raise OAuthError(f"The provider refused: {msg}") from e
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError) as e:
+        raise OAuthUnreachable(f"Could not reach the sign-in server: {e}") from e
+    except ValueError as e:
         raise OAuthError(f"Could not reach the sign-in server: {e}") from e
 
 

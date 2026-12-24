@@ -413,9 +413,18 @@ class ProviderTests(unittest.TestCase):
         dialog = SimpleNamespace(account=original, _selected_type='gmail',
                                  name=field('Existing'), full_name=field('Name'),
                                  imap_host=field('imap.gmail.com'), imap_port=field('993'),
-                                 smtp_host=field('smtp.gmail.com'), smtp_port=field('465'))
+                                 smtp_host=field('smtp.gmail.com'), smtp_port=field('465'),
+                                 notify_closed=SimpleNamespace(get_active=lambda: False),
+                                 _notify_touched=False)
+        dialog._notify_choice = lambda: AccountDialog._notify_choice(dialog)
         saved = AccountDialog._account_from_fields(dialog, original.email, original.auth)
         self.assertEqual((saved.id, saved.auth, saved.account_type), ('preserved', 'oauth2', 'gmail'))
+        # An account from before the new-mail switch, saved without touching it, stays
+        # undecided: Postroom still asks, instead of taking "off" as the answer.
+        self.assertIsNone(saved.notify_closed)
+        dialog._notify_touched = True
+        self.assertIs(AccountDialog._account_from_fields(dialog, original.email, original.auth)
+                      .notify_closed, False)
 
 
     def test_servers_found_by_dns_alone_must_be_confirmed(self):
@@ -451,11 +460,14 @@ class AccountSaveTests(unittest.TestCase):
         changed = replace(original, name='After', account_type='gmail')
         cfg = SimpleNamespace(accounts=[original], save=Mock())
         window = SimpleNamespace(cfg=cfg, sessions={}, _sending_for=lambda _: False,
-                                 _reload_accounts=Mock(), say=Mock())
+                                 _reload_accounts=Mock(), say=Mock(),
+                                 _background_on=lambda: {'was'}, _follow_switches=Mock())
         MainWindow._account_saved(window, changed, False)
         self.assertIs(cfg.accounts[0], changed)
         self.assertEqual(cfg.accounts[0].auth, 'oauth2')
         cfg.save.assert_called_once()
+        # Starting and stopping the background check follows the saved switches.
+        window._follow_switches.assert_called_once_with({'was'})
 
 
 class QuitGuardTests(unittest.TestCase):

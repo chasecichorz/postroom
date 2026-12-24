@@ -31,6 +31,12 @@ OTHER_HELP = ("Use an app password if your provider requires one. For Other, ent
               "server settings and login password. Browser sign-in needs a Postroom registration.")
 
 
+NOTIFY_LABEL = "Tell me _about new mail when Postroom is closed"
+NOTIFY_HELP = ("Postroom keeps watching this account's Inbox after you close it, and tells you "
+               "when new mail comes, with its sound, spoken words and a notification. It starts "
+               "when you log in.")
+
+
 ACCOUNT_TYPES = [
     ("auto", "Find from email address", None),
     ("gmail", "Gmail / Google Workspace", "gmail.com"),
@@ -98,6 +104,21 @@ class AccountDialog(Gtk.Window):
         help_label.add_css_class("dim")
         grid.attach(help_label, 0, 6, 2, 1)
 
+        # On for a new account. An account from before there was a choice shows it off,
+        # and stays undecided (Postroom asks once) unless you change it here.
+        self.notify_closed = Gtk.Switch(active=account is None or account.notify_closed is True,
+                                        valign=Gtk.Align.CENTER)
+        self._notify_touched = False
+        self.notify_closed.connect("notify::active", self._notify_toggled)
+        notify_label = Gtk.Label(label=NOTIFY_LABEL, use_underline=True,
+                                 mnemonic_widget=self.notify_closed, xalign=0, wrap=True)
+        set_label(self.notify_closed, NOTIFY_LABEL.replace("_", ""))
+        set_description(self.notify_closed, NOTIFY_HELP)
+        row = Gtk.Box(spacing=12)
+        row.append(self.notify_closed)
+        row.append(notify_label)
+        grid.attach(row, 0, 7, 2, 1)
+
         self._closed = False   # the window was closed: a check still running must not save
         self.server_settings = exp = Gtk.Expander(
             label="_Server settings (found for you; change only if needed)", use_underline=True)
@@ -107,10 +128,10 @@ class AccountDialog(Gtk.Window):
         self.imap_port = self._field(sgrid, 1, "IMAP p_ort")
         self.smtp_host = self._field(sgrid, 2, "S_MTP server")
         self.smtp_port = self._field(sgrid, 3, "SMTP po_rt")
-        grid.attach(exp, 0, 7, 2, 1)
+        grid.attach(exp, 0, 8, 2, 1)
 
         self.error = Gtk.Label(wrap=True, xalign=0, selectable=True, visible=False)
-        grid.attach(self.error, 0, 8, 2, 1)
+        grid.attach(self.error, 0, 9, 2, 1)
 
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         cancel = Gtk.Button(label="_Cancel", use_underline=True)
@@ -120,7 +141,7 @@ class AccountDialog(Gtk.Window):
         self.save_btn.connect("clicked", self._save)
         buttons.append(cancel)
         buttons.append(self.save_btn)
-        grid.attach(buttons, 0, 9, 2, 1)
+        grid.attach(buttons, 0, 10, 2, 1)
         self.set_default_widget(self.save_btn)
         for e in (self.name, self.full_name, self.email, self.imap_host, self.imap_port,
                   self.smtp_host, self.smtp_port):
@@ -152,6 +173,15 @@ class AccountDialog(Gtk.Window):
                    if kv == Gdk.KEY_Escape else False)
         self.add_controller(kc)
         (self.email if not account else self.password).grab_focus()
+
+    def _notify_toggled(self, *_):
+        # (The screen reader says on or off by itself; like the fields, it counts on Save.)
+        self._notify_touched = True
+
+    def _notify_choice(self) -> bool | None:
+        if self.account is not None and self.account.notify_closed is None and not self._notify_touched:
+            return None
+        return self.notify_closed.get_active()
 
     def _on_close(self, *_):
         self._closed = True
@@ -291,7 +321,8 @@ class AccountDialog(Gtk.Window):
                        imap_port=imap_port,
                        imap_security="starttls" if imap_port == 143 else "ssl",
                        smtp_host=self.smtp_host.get_text().strip() or "smtp.gmail.com",
-                       smtp_port=smtp_port, smtp_security="", auth=auth)
+                       smtp_port=smtp_port, smtp_security="", auth=auth,
+                       notify_closed=self._notify_choice())
 
     def _find_servers(self, email: str) -> autoconfig.ServerConfig | None:
         """Look the servers up (worker thread). None means keep what is in the fields."""
