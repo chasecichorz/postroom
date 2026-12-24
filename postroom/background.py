@@ -39,7 +39,7 @@ from pathlib import Path
 
 from gi.repository import Gio, GLib
 
-from . import autostart, credentials, oauth2, sounds
+from . import autostart, credentials, oauth2, passwords, sounds
 from .config import APP_ID, Account, Config, DamagedConfig, cache_dir, config_dir
 from .imap import ImapClient, ImapError, SignInError
 from .models import Message
@@ -265,16 +265,29 @@ class Checker:
 
 
 def failure_kind(e: BaseException) -> str:
-    """"sign-in" when the password or sign-in was refused, "network" for anything else."""
+    """"sign-in" only when the mail server or the provider said no to the password or the
+    sign-in. Anything else ("network") is tried again soon, waiting longer each time: a lost
+    connection, a provider's server error, and no password found yet (at login the keyring
+    may not answer at first)."""
     chain, seen = [], e
     while seen is not None and len(chain) < 8:
         chain.append(seen)
         seen = seen.__cause__ or seen.__context__
-    if any(isinstance(x, oauth2.OAuthUnreachable) for x in chain):
-        return "network"
-    if any(isinstance(x, (SignInError, credentials.CredentialError)) for x in chain):
+    if any(isinstance(x, (SignInError, oauth2.OAuthRefused)) for x in chain):
         return "sign-in"
     return "network"
+
+
+def stored_secret(acct: Account) -> str:
+    """A fingerprint of the saved password or browser sign-in, to tell when it changed.
+    (Only the fingerprint is kept, never the password.)"""
+    import hashlib
+    key = acct.id + (":oauth2" if acct.auth == "oauth2" else "")
+    try:
+        saved = passwords.lookup(key) or ""
+    except Exception:  # noqa: BLE001 - a keyring that doesn't answer: unknown
+        saved = ""
+    return hashlib.sha256(saved.encode()).hexdigest() if saved else ""
 
 
 CONNECTION_FIELDS = ("email", "username", "imap_host", "imap_port", "imap_security", "auth")
@@ -299,6 +312,8 @@ class Watcher(threading.Thread):
         self.failures = 0
         self.worked_at = 0.0      # when the connection now in use was checked first
         self.refused = False      # the last try was a refused sign-in
+        self.refused_secret = ""  # a fingerprint of what was refused (stored_secret)
+        self.retry_at = 0.0       # after a refusal: not before this (time.monotonic)
         self.idling = False       # for the tests: waiting in IMAP IDLE right now
 
     # -- from the main thread ---------------------------------------------------------------
@@ -313,12 +328,18 @@ class Watcher(threading.Thread):
 
     def kick(self, signed_in_changed: bool = False) -> None:
         """Look again now: the network came back, or the computer woke. After a refused
-        sign-in only when the account was changed (a new password, perhaps)."""
+        sign-in only when its password or sign-in was really changed in Postroom."""
         if self.refused and not signed_in_changed:
             return
+        if self.refused:
+            self.retry_at = 0.0
         self.kicked = True
         self.failures = 0
         self._interrupt()
+
+    def secret_changed(self) -> bool:
+        """Whether the saved password or sign-in differs from the one refused."""
+        return self.refused and stored_secret(self.account) != self.refused_secret
 
     def _interrupt(self) -> None:
         self._wake.set()
@@ -339,6 +360,12 @@ class Watcher(threading.Thread):
         while not self.stopping:
             if self.paused:
                 self._wait(None)
+                continue
+            # After a refused password: not again before the time is up (waking the computer
+            # or closing the window doesn't count), unless it was changed meanwhile.
+            left = self.retry_at - time.monotonic() if self.refused else 0
+            if left > 0:
+                self._wait(left)
                 continue
             self.kicked = False
             self.worked_at = 0.0
@@ -361,7 +388,9 @@ class Watcher(threading.Thread):
                         delay = RETRY[0]
                     else:
                         self.refused = True
-                        delay = SIGN_IN_RETRY
+                        self.refused_secret = stored_secret(self.account)
+                        self.retry_at = time.monotonic() + SIGN_IN_RETRY
+                        delay = 0
                 else:
                     # A connection that had worked for a while was lost: try again soon.
                     # One that keeps failing waits longer each time.
@@ -409,9 +438,11 @@ class Watcher(threading.Thread):
             return True
         while not self._ending():
             self.idling = True
-            news = c.wait_for_news(IDLE_SECONDS)
+            c.wait_for_news(IDLE_SECONDS)
             self.idling = False
-            if news and not self._ending():
+            # Looked at also when the IDLE simply ran out (every 20 minutes): one small
+            # question, so that nothing the server forgot to tell waits for the next mail.
+            if not self._ending():
                 exists, uidvalidity = c.select(inbox, readonly=True)
                 self._check(c, inbox, exists, uidvalidity)
         return False
@@ -485,8 +516,9 @@ class Service:
     def stop(self) -> None:
         for w in self.watchers.values():
             w.stop()
+        deadline = time.monotonic() + 5
         for w in self.watchers.values():
-            w.join(5)
+            w.join(max(0.0, deadline - time.monotonic()))
         self.watchers.clear()
 
     def reload(self) -> None:
@@ -510,8 +542,8 @@ class Service:
                 del self.watchers[acct_id]
             else:
                 w.account = new
-                if w.refused:
-                    # Saved again in Postroom (a new password, perhaps): try it again now.
+                if w.secret_changed():
+                    # A new password or sign-in was saved in Postroom: try it now.
                     w.kick(signed_in_changed=True)
         for acct_id, a in wanted.items():
             if acct_id not in self.watchers:
@@ -555,7 +587,8 @@ class Service:
 
     def _network(self, _monitor, available: bool) -> None:
         if not available:
-            self.went_down = self.online
+            # (It may say so more than once while the network is gone.)
+            self.went_down = self.went_down or self.online
             self.online = False
             return
         came_back = not self.online
@@ -659,7 +692,7 @@ class Service:
 
 
 # -- the program ------------------------------------------------------------------------------
-def _take_lock(wait: float = 10.0):
+def _take_lock(wait: float = 20.0):
     """The one-copy lock, with our process number in it. A copy still ending (a switch was
     turned off and on again quickly) is waited for a little."""
     lock = open(autostart.lock_path(), "a+")

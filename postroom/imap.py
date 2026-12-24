@@ -234,6 +234,14 @@ class ImapClient:
                 conn.authenticate("XOAUTH2", lambda _: xoauth2(self.account.login, secret).encode())
             else:
                 conn.login(self.account.login, secret)
+        except imaplib.IMAP4.abort as e:
+            # The connection was lost while signing in: the network, not the password.
+            # (abort is a kind of IMAP4.error, so it is caught first.)
+            try:
+                conn.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            raise ImapError(network_problem(self.account.imap_host, e)) from e
         except imaplib.IMAP4.error as e:
             if self.account.auth == "oauth2":
                 from .credentials import invalidate
@@ -329,6 +337,10 @@ class ImapClient:
         the folder changed (new mail, most likely), False when the time is up. A connection
         that is lost, or that the server ends, raises imaplib's abort or OSError."""
         conn = self._c()
+        # News that came while something else was asked (it arrives as "* N EXISTS" during
+        # the last FETCH, and imaplib keeps it aside): look now instead of waiting.
+        if conn.untagged_responses.pop("EXISTS", None):
+            return True
         with conn.idle(duration=seconds) as idler:
             for typ, _data in idler:
                 if typ in ("EXISTS", "RECENT"):
@@ -369,6 +381,9 @@ class ImapClient:
         data = self._ok(c.select(quote(path), readonly=readonly), f"Opening {path}")
         self.selected = path
         exists = int(data[0] or 0)
+        # imaplib leaves the count it just gave us in its list: taken out, so that only news
+        # that comes later is found there (wait_for_news).
+        c.untagged_responses.pop("EXISTS", None)
         uv = c.untagged_responses.pop("UIDVALIDITY", [b"0"])[-1]
         return exists, int(uv)
 

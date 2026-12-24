@@ -1497,6 +1497,11 @@ class MainWindow(Gtk.ApplicationWindow):
             self.say("Account settings will be saved after sending finishes.")
             return
         was_on = self._background_on()
+        current = self.cfg.account(acct.id)
+        if acct.notify_closed is None and current is not None:
+            # The switch wasn't touched, and the question may have been answered while
+            # the dialog was open: keep that answer.
+            acct.notify_closed = current.notify_closed
         if is_new:
             self.cfg.accounts.append(acct)
         else:
@@ -1578,12 +1583,19 @@ class MainWindow(Gtk.ApplicationWindow):
                  "is closed. You can change this in File, Edit Account.")
         GLib.timeout_add(1500, lambda: self._ask_about_background() or False)
 
-    def open_message(self, account_id: str, folder: str, uid: int):
+    def open_message(self, account_id: str, folder: str, uid: int, uidvalidity: int | None = None):
         """Show a message, from a new-mail notification: its account, its folder, the
         message selected, and then read in the reading pane."""
         acct = self.cfg.account(account_id)
         if acct is None:
             return self.say("That account is no longer in Postroom", important=True)
+        known = self.store.uidvalidity(account_id, folder)
+        if uidvalidity is not None and known is not None and known != uidvalidity:
+            # The server numbered the folder anew since: that number may now be another
+            # message.
+            return self.say("That message is no longer in the Inbox")
+        if self._search is not None:
+            self.clear_search()
         self._open_target = (account_id, folder, uid)
         self._open_asked = time.monotonic()
         self._read_when_loaded = None

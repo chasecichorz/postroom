@@ -29,7 +29,7 @@ if os.environ.get("POSTROOM_TEST_OPENED"):
 
 if os.environ.get("POSTROOM_TEST_FAST"):
     background.RETRY = (1, 1, 2)
-    background.SIGN_IN_RETRY = 3
+    background.SIGN_IN_RETRY = float(os.environ.get("POSTROOM_TEST_SIGN_IN_RETRY", "3"))
     background.IDLE_SECONDS = float(os.environ["POSTROOM_TEST_FAST"])
     background.Service.poll_seconds = lambda self: 2
 

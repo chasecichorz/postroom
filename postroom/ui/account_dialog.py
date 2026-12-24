@@ -184,7 +184,10 @@ class AccountDialog(Gtk.Window):
         self._notify_touched = True
 
     def _notify_choice(self) -> bool | None:
-        if self.account is not None and self.account.notify_closed is None and not self._notify_touched:
+        """The switch for the saved account. None for an account being edited whose switch
+        wasn't touched: it keeps what it is when saved (undecided stays undecided, and an
+        answer given meanwhile to Postroom's question is kept)."""
+        if self.account is not None and not self._notify_touched:
             return None
         return self.notify_closed.get_active()
 

@@ -44,6 +44,7 @@ class Server:
         self.refused = 0
         self.commands: list[str] = []       # every command name, in order
         self.offline = False                # new connections are cut straight away
+        self.push_news = True               # False: forgets to tell those in IDLE
         self.ctx = None
         if cert:
             self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -65,7 +66,7 @@ class Server:
             n = len(self.messages)
             # Told at once only to those in IDLE; the others see it at their next look.
             for c in list(self.clients):
-                if c.selected and c.in_idle:
+                if c.selected and c.in_idle and self.push_news:
                     c.push(f"* {n} EXISTS\r\n".encode())
             return uid
 

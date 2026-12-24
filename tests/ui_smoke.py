@@ -594,7 +594,42 @@ def opened_from_notification(win):
 def gone_message(win):
     check("a message no longer there is said so",
           "That message is no longer in the Inbox" in win._said, str(win._said))
+    # A link from before the server numbered the Inbox anew is not taken at its number.
+    from gi.repository import Gio as _Gio
+    from postroom import background
+    win._said.clear()
+    uri = background.open_uri(win.cfg.accounts[0].id, "INBOX", win._opened_uid, 999)
+    app.open([_Gio.File.new_for_uri(uri)], "")
+
+
+@step(800)
+def renumbered_link(win):
+    check("a link to an Inbox numbered anew is said to be gone",
+          win._said == ["That message is no longer in the Inbox"], str(win._said))
     del win.say
+    # Opening from a notification while a search is showing: the search gives way.
+    from postroom.search import Query
+    win.focus_messages()
+    win._start_search(Query("Lunch", "subject"), False)
+
+
+@step(900)
+def open_during_search(win):
+    from gi.repository import Gio as _Gio
+    from postroom import background
+    check("a search is showing", win._search is not None)
+    uri = background.open_uri(win.cfg.accounts[0].id, "INBOX", win._opened_uid, mb().uidvalidity)
+    app.open([_Gio.File.new_for_uri(uri)], "")
+
+
+@step(1500)
+def opened_during_search(win):
+    sel = win._selected_item()
+    check("the search gave way", win._search is None)
+    check("and the message from the notification is open",
+          sel is not None and any(m.uid == win._opened_uid for m in sel.messages)
+          and "Opened from a notification." in body_text(win),
+          str(sel.message.subject if sel else None))
     # Told by the background check while Postroom was closed: not told again by the window.
     import time as _t
     CHIMES.clear()
@@ -615,10 +650,13 @@ def not_told_twice(win):
 
 @step(300)
 def question_once(win):
+    from postroom.ui.account_dialog import AccountDialog
     old = Account(name="Old", email="old@gmail.com")   # from before the switch: undecided
     win.cfg.accounts.append(old)
     win.cfg.save()
     passwords.store(old.id, "x", "secret")
+    # Its Edit Account is open, the switch untouched, while the question is answered.
+    win._old_dialog = AccountDialog(win, old, win._account_saved)
     win._ask_about_background()
     q = [w for w in Gtk.Window.list_toplevels() if w.get_title() == "New mail in Old while Postroom is closed?"]
     check("an account from before is asked about, once", len(q) == 1,
@@ -637,6 +675,16 @@ def question_answered(win):
     check("Yes turns it on", old.notify_closed is True, str(old.notify_closed))
     saved = Config.load()
     check("and it is saved", next(a for a in saved.accounts if a.name == "Old").notify_closed is True)
+    d = win._old_dialog
+    d.password.set_text("secret")
+    d._save()
+
+
+@step(900)
+def edit_saved_after_answer(win):
+    old = next(a for a in win.cfg.accounts if a.name == "Old")
+    check("saving Edit Account with the switch untouched keeps the answer", old.notify_closed is True,
+          str(old.notify_closed))
     older = Account(name="Older", email="older@gmail.com")
     win.cfg.accounts.append(older)
     win.cfg.save()

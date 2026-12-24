@@ -113,7 +113,70 @@ class WordsTest(unittest.TestCase):
         except credentials.CredentialError as e:
             self.assertEqual(background.failure_kind(e), "network",
                              "offline is not a refused sign-in")
-        self.assertEqual(background.failure_kind(credentials.CredentialError("refused")), "sign-in")
+        # No password found yet (a keyring that doesn't answer at login): tried again soon.
+        self.assertEqual(background.failure_kind(credentials.CredentialError(
+            "No password is saved for this account.")), "network")
+        for kind, want in ((oauth2.OAuthRefused, "sign-in"), (oauth2.OAuthError, "network")):
+            try:
+                try:
+                    raise kind("The provider refused: x")
+                except oauth2.OAuthError as e:
+                    raise credentials.CredentialError(str(e)) from e
+            except credentials.CredentialError as e:
+                self.assertEqual(background.failure_kind(e), want, kind.__name__)
+
+    def test_a_connection_lost_while_signing_in_is_not_a_refused_password(self):
+        import imaplib
+        from postroom import imap
+
+        class Conn:
+            capabilities = ("IMAP4REV1",)
+
+            def __init__(self, *a, **kw):
+                pass
+
+            def login(self, user, pw):
+                raise imaplib.IMAP4.abort("socket error: EOF")
+
+            def shutdown(self):
+                pass
+        acct = Account(name="P", email="me@example.com", imap_host="mail.example.com")
+        with mock.patch.object(imap.imaplib, "IMAP4_SSL", Conn):
+            with self.assertRaises(imap.ImapError) as caught:
+                imap.ImapClient(acct, "pw").connect()
+        self.assertNotIsInstance(caught.exception, imap.SignInError)
+        self.assertEqual(background.failure_kind(caught.exception), "network")
+
+    def test_news_kept_aside_by_imaplib_is_not_missed(self):
+        from postroom import imap
+        acct = Account(name="P", email="me@example.com")
+        c = imap.ImapClient(acct, "pw")
+
+        class Conn:
+            untagged_responses = {"EXISTS": [b"5"]}
+
+            def idle(self, duration=None):
+                raise AssertionError("it should look at once, not wait")
+        c.conn = Conn()
+        self.assertTrue(c.wait_for_news(60))
+
+
+class NetworkTest(unittest.TestCase):
+    def test_down_twice_then_back_wakes_every_connection(self):
+        service = background.Service(store=None, loop=None)
+        kicked = []
+        w = mock.Mock(failures=0)
+        w.kick = lambda: kicked.append(1)
+        service.watchers = {"a": w}
+        service.online = True
+        for available in (False, False, True):
+            service._network(None, available)
+        self.assertEqual(kicked, [1], "connections that looked fine may be dead after an outage")
+        # The monitor only finding out at start (never down): only those waiting are woken.
+        kicked.clear()
+        service.online = False
+        service._network(None, True)
+        self.assertEqual(kicked, [])
 
 
 class DoNotDisturbTest(unittest.TestCase):
@@ -219,9 +282,10 @@ class OpenLinkTest(unittest.TestCase):
     def test_links_from_notifications(self):
         from postroom.app import message_link
         uri = background.open_uri("abc", "INBOX", 42, 7)
-        self.assertEqual(message_link(uri), ("abc", "INBOX", 42))
+        self.assertEqual(message_link(uri), ("abc", "INBOX", 42, 7))
         # As GIO hands it over.
-        self.assertEqual(message_link(uri.replace("postroom:", "postroom:///")), ("abc", "INBOX", 42))
+        self.assertEqual(message_link(uri.replace("postroom:", "postroom:///")), ("abc", "INBOX", 42, 7))
+        self.assertEqual(message_link("postroom:open?account=a&uid=3"), ("a", "INBOX", 3, None))
         self.assertIsNone(message_link("mailto:ann@example.com"))
         self.assertIsNone(message_link("postroom:open?account=abc"))
 

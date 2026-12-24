@@ -587,14 +587,41 @@ class BackgroundServiceTest(unittest.TestCase):
         rig = self.rig()
         rig.account("Personal", "me", password="wrong")
         rig.save()
-        rig.start()
+        rig.start({"POSTROOM_TEST_SIGN_IN_RETRY": "30"})
         self.assertTrue(wait_for(lambda: rig.server.refused >= 1), rig.log())
-        time.sleep(2)
+        # Not again: not after a while, nor when the window opens and closes, nor after
+        # sleep, nor when the settings are saved for something else.
+        time.sleep(1)
+        rig.app_opens()
+        time.sleep(1)
+        rig.app_closes()
+        time.sleep(1)
+        rig.sleep(True)
+        time.sleep(0.5)
+        rig.sleep(False)
+        time.sleep(1)
+        rig.save(conversations=False)
+        time.sleep(1.5)
         self.assertEqual(rig.server.refused, 1, "a refused password is not tried at once again")
+        self.assertEqual(rig.server.logins, [])
         # A new password saved in Postroom is tried straight away.
         rig.passwords({"id-me": "secret"})
         rig.save()
         self.assertTrue(rig.ready(), rig.log())
+        self.assertEqual(rig.server.refused, 1)
+
+    @unittest.skipUnless(HAS_IDLE, "IDLE needs Python 3.14's imaplib")
+    def test_a_server_that_forgets_to_tell_is_still_heard(self):
+        rig = self.rig()
+        rig.server.push_news = False
+        rig.account("Personal", "me")
+        rig.save()
+        rig.start()
+        self.assertTrue(rig.ready(), rig.log())
+        rig.server.add("Zed <zed@example.com>", "Not announced by the server")
+        # Seen at the end of the next IDLE (3 s here, 20 minutes for real), on the same connection.
+        self.assertTold(rig, 1, timeout=10)
+        self.assertEqual(len(rig.server.logins), 1)
 
 
 if __name__ == "__main__":
