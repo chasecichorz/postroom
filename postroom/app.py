@@ -65,9 +65,11 @@ MESSAGE_SECTIONS = [
 def message_link(uri: str):
     """(account id, folder, uid) from a postroom:open link (background.open_uri), or None."""
     from urllib.parse import parse_qs, urlsplit
-    if not uri.lower().startswith("postroom:open"):
+    parts = urlsplit(uri)
+    # GIO may hand it over as postroom:///open?...
+    if parts.scheme.lower() != "postroom" or parts.path.strip("/") != "open":
         return None
-    q = parse_qs(urlsplit(uri).query)
+    q = parse_qs(parts.query)
     try:
         return q["account"][0], q.get("folder", ["INBOX"])[0], int(q["uid"][0])
     except (KeyError, IndexError, ValueError):

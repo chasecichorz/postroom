@@ -220,6 +220,8 @@ class OpenLinkTest(unittest.TestCase):
         from postroom.app import message_link
         uri = background.open_uri("abc", "INBOX", 42, 7)
         self.assertEqual(message_link(uri), ("abc", "INBOX", 42))
+        # As GIO hands it over.
+        self.assertEqual(message_link(uri.replace("postroom:", "postroom:///")), ("abc", "INBOX", 42))
         self.assertIsNone(message_link("mailto:ann@example.com"))
         self.assertIsNone(message_link("postroom:open?account=abc"))
 

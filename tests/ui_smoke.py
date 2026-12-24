@@ -16,7 +16,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-from postroom import passwords, sending, session, sounds  # noqa: E402
+from postroom import autostart, passwords, sending, session, sounds  # noqa: E402
 from postroom.config import Account, Config  # noqa: E402
 from postroom.ui.common import focus_within  # noqa: E402
 from tests.fake_imap import FakeClient, _raw  # noqa: E402
@@ -28,7 +28,13 @@ CHIMES = []
 sounds.play_new_mail = lambda: CHIMES.append(1) or True  # never play aloud in tests
 
 cfg = Config()
-acct = Account(name="Personal", email="me@gmail.com", full_name="Me")
+# Never a real background check from a test: only what would be started is noted.
+STARTED, STOPPED = [], []
+autostart.start_now = lambda: STARTED.append(1) or True
+autostart.stop_running = lambda: STOPPED.append(1)
+
+# Off, as chosen before: the one-time question is tested on its own, near the end.
+acct = Account(name="Personal", email="me@gmail.com", full_name="Me", notify_closed=False)
 cfg.accounts.append(acct)
 cfg.save()
 passwords.store(acct.id, "x", "secret")
@@ -281,6 +287,10 @@ def bad_password(win):
 def account_added(win):
     names = [a.name for a in win.cfg.accounts]
     check("second account saved", names == ["Personal", "Work"], str(names))
+    work = win.cfg.accounts[1] if len(win.cfg.accounts) > 1 else None
+    check("a new account tells about new mail while closed", work and work.notify_closed is True)
+    check("so it starts at login", autostart.entry_path().exists())
+    check("and starts now", STARTED == [1], str(STARTED))
     check("password saved", passwords.lookup(win.cfg.accounts[1].id) == "secret")
     check("new account selected", win.account.name == "Work")
 
@@ -487,6 +497,168 @@ def broken_view_is_explained(win):
           and "concatenate" not in text, text[:200])
     check("and the status bar says so too", "Something went wrong" in win.status.get_text(),
           win.status.get_text())
+
+
+
+@step(300)
+def switch_in_the_dialog(win):
+    from postroom.ui.account_dialog import AccountDialog
+    from gi.repository import Gtk as _Gtk
+    win.account_list.select_row(win.account_list.get_row_at_index(0))
+    d = AccountDialog(win, win.cfg.accounts[0], win._account_saved)
+    d.present()
+    win._dlg = d
+    sw = d.notify_closed
+    check("the switch is shown", sw.get_visible() and isinstance(sw, _Gtk.Switch))
+    check("and says what it does", sw.get_accessible_role() == _Gtk.AccessibleRole.SWITCH)
+    check("off for an account where it was turned off", not sw.get_active())
+    # Tab order: after the sign-in buttons, before the server settings.
+    order, w = [], d.email
+    w.grab_focus()
+    for _ in range(12):
+        d.child_focus(_Gtk.DirectionType.TAB_FORWARD)
+        f = d.get_focus()
+        order.append(f)
+        if f is sw:
+            break
+    check("Tab reaches the switch after Sign in with browser",
+          sw in order and order.index(sw) > 0 and order[order.index(sw) - 1] is d.browser_btn,
+          str([type(x).__name__ for x in order]))
+    d.child_focus(_Gtk.DirectionType.TAB_FORWARD)
+    after = d.get_focus()
+    check("and then the server settings", after is not None and
+          (after is d.server_settings or after.is_ancestor(d.server_settings)), type(after).__name__)
+    # Its mnemonic (Alt+A) turns it on, as a press would (after a short movement).
+    sw.mnemonic_activate(False)
+
+
+@step(1000)
+def switch_saved(win):
+    d = win._dlg
+    check("Alt+A turns it on", d.notify_closed.get_active())
+    busy = [(c.draft.subject, c.get_visible(), getattr(c, "sent", None))
+            for c in win.composers.values() if not c.send_btn.get_sensitive()]
+    check("no message window is still sending", not busy, str(busy))
+    d.password.set_text("secret")
+    d._save()
+
+
+@step(900)
+def switch_on_starts_it(win):
+    personal = win.cfg.accounts[0]
+    check("the switch is saved", personal.notify_closed is True,
+          f"{personal.name} {personal.notify_closed} / {win._dlg.error.get_text()} / "
+          f"{win.status.get_text()}")
+    check("turning it on starts the check at once", STARTED == [1, 1], str(STARTED))
+    win.account_list.select_row(win.account_list.get_row_at_index(1))  # Work
+
+
+@step(900)
+def open_from_notification(win):
+    import time as _t
+    from gi.repository import Gio as _Gio
+    from postroom import background
+    win._opened_uid = mb().add("INBOX", _raw(700, "Nell Notice <nell@example.com>", "From the notice",
+                                             "Opened from a notification.", _t.time(), "t700"),
+                               set(), "t700")
+    personal = win.cfg.accounts[0]
+    uri = background.open_uri(personal.id, "INBOX", win._opened_uid, mb().uidvalidity)
+    app.open([_Gio.File.new_for_uri(uri)], "")
+
+
+@step(2000)
+def opened_from_notification(win):
+    sel = win._selected_item()
+    check("the notification opens its account", win.account and win.account.name == "Personal",
+          win.account.name if win.account else None)
+    check("and its message", sel is not None and any(m.uid == win._opened_uid for m in sel.messages),
+          str(sel.message.subject if sel else None))
+    check("read in the reading pane", focus_name(win) == "reading", focus_name(win))
+    check("showing that message", "Opened from a notification." in body_text(win), body_text(win)[:80])
+    from gi.repository import Gio as _Gio
+    from postroom import background
+    win._said = []
+    real_say = win.say
+    win.say = lambda text, important=False: (win._said.append(text), real_say(text, important))
+    uri = background.open_uri(win.cfg.accounts[0].id, "INBOX", 99999, mb().uidvalidity)
+    app.open([_Gio.File.new_for_uri(uri)], "")
+
+
+@step(1500)
+def gone_message(win):
+    check("a message no longer there is said so",
+          "That message is no longer in the Inbox" in win._said, str(win._said))
+    del win.say
+    # Told by the background check while Postroom was closed: not told again by the window.
+    import time as _t
+    CHIMES.clear()
+    win.cfg.settings.new_mail_sound = True
+    uid = mb().add("INBOX", _raw(701, "Bea Back <bea@example.com>", "Told already", "x", _t.time(),
+                                 "t701"), set(), "t701")
+    # (The fake accounts share one Inbox.)
+    for a in win.cfg.accounts:
+        win.store.set_meta(f"bg:{a.id}", f"{mb().uidvalidity}:{uid}")
+    win._periodic_check()
+
+
+@step(1500)
+def not_told_twice(win):
+    check("mail the background check told about is not told again", CHIMES == [], str(CHIMES))
+    check("but it is in the list", any(m.subject == "Told already" for m in win.messages))
+
+
+@step(300)
+def question_once(win):
+    old = Account(name="Old", email="old@gmail.com")   # from before the switch: undecided
+    win.cfg.accounts.append(old)
+    win.cfg.save()
+    passwords.store(old.id, "x", "secret")
+    win._ask_about_background()
+    q = [w for w in Gtk.Window.list_toplevels() if w.get_title() == "New mail in Old while Postroom is closed?"]
+    check("an account from before is asked about, once", len(q) == 1,
+          str([w.get_title() for w in Gtk.Window.list_toplevels()]))
+    win._q = q[0] if q else None
+    if q:
+        f = q[0].get_focus()
+        check("the question's Yes is focused", f is not None and "Yes" in (f.get_label() or ""),
+              f.get_label() if f else None)
+        f.emit("clicked")
+
+
+@step(600)
+def question_answered(win):
+    old = next(a for a in win.cfg.accounts if a.name == "Old")
+    check("Yes turns it on", old.notify_closed is True, str(old.notify_closed))
+    saved = Config.load()
+    check("and it is saved", next(a for a in saved.accounts if a.name == "Old").notify_closed is True)
+    older = Account(name="Older", email="older@gmail.com")
+    win.cfg.accounts.append(older)
+    win.cfg.save()
+    win._ask_about_background()
+    q = [w for w in Gtk.Window.list_toplevels() if w.get_title() == "New mail in Older while Postroom is closed?"]
+    if q:
+        q[0].close()   # Escape, Alt+F4 or the close button: no
+
+
+@step(600)
+def question_closed_is_no(win):
+    older = next(a for a in win.cfg.accounts if a.name == "Older")
+    check("closing the question is no", older.notify_closed is False, str(older.notify_closed))
+    win._ask_about_background()
+    q = [w for w in Gtk.Window.list_toplevels() if "while Postroom is closed?" in (w.get_title() or "")]
+    check("and it is not asked again", q == [], str([w.get_title() for w in q]))
+
+
+@step(300)
+def all_off(win):
+    STOPPED.clear()
+    was = win._background_on()
+    for a in win.cfg.accounts:
+        a.notify_closed = False
+    win.cfg.save()
+    win._follow_switches(was)
+    check("all off: no longer at login", not autostart.entry_path().exists())
+    check("and stopped", STOPPED == [1], str(STOPPED))
 
 
 @step(1200)
